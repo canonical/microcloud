@@ -2,9 +2,15 @@ package lxd
 
 import (
 	"fmt"
+	"math/rand"
 
 	"github.com/canonical/lxd/shared/api"
 )
+
+// RandomProjectName returns a random project name prefixed with prefix.
+func RandomProjectName(prefix string) string {
+	return fmt.Sprintf("%s%06d", prefix, rand.Intn(1_000_000))
+}
 
 // CreateProject creates a project on conn. It is idempotent: an "already exists" error from the
 // server is not treated as a failure.

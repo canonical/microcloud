@@ -23,3 +23,11 @@ func GetRemoteConnection() (*lxd.Connection, error) {
 
 	return remoteConnection, nil
 }
+
+// ConnectProject returns a new *lxd.Connection to Remote(), scoped to projectName. Unlike
+// GetRemoteConnection, the connection is deliberately not cached: it is meant for the short-lived,
+// spec-owned projects created next to ProjectName, which must not outlive the spec that created
+// them.
+func ConnectProject(projectName string) (*lxd.Connection, error) {
+	return lxd.Connect(Remote(), projectName)
+}
