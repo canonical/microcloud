@@ -35,6 +35,9 @@ type Spec struct {
 	Profile string
 	// Config, if set, is passed as the instance's own config.
 	Config map[string]string
+	// Devices, if set, adds these devices to the instance at creation time, keyed by device name.
+	// An entry named "root" overrides the root disk device the profile provides.
+	Devices map[string]map[string]string
 }
 
 // AllInterfacesDHCPNetworkConfig is a cloud-init.network-config value that enables DHCPv4/DHCPv6
@@ -61,6 +64,7 @@ func LaunchInstance(conn *Connection, spec Spec) error {
 		InstancePut: api.InstancePut{
 			Profiles: []string{spec.Profile},
 			Config:   spec.Config,
+			Devices:  spec.Devices,
 		},
 		Start: true,
 	}
