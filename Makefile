@@ -61,6 +61,7 @@ ifeq "$(GOCOVERDIR)" ""
 else
 	go run github.com/onsi/ginkgo/v2/ginkgo build --cover -o $(GOPATH)/bin/microcloud-e2e ./cmd/microcloud-e2e
 endif
+	go install -v ./cmd/microcloud-e2e-report
 
 # Testing targets.
 .PHONY: check
