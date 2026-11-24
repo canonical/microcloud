@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MicroCloud E2E Test Report</title>
+<link rel="icon" type="image/png" href="{{ faviconDataURI }}">
+<style>{{ stylesheet }}</style>
+</head>
+<body>
+<main class="row">
+<div class="col-12">
+
+  <header class="r-section">
+    <h1 class="p-heading--2 r-title">MicroCloud E2E Test Report</h1>
+    <p class="r-meta">
+      {{- if .SuiteName }}{{ .SuiteName }} &middot; {{ end -}}
+      {{- if .Timestamp }}{{ formatTimestamp .Timestamp }} &middot; {{ end -}}
+      ran for {{ formatSeconds .DurationSeconds }}</p>
+
+    <div class="{{ if .Verdict.Clean }}p-notification--positive{{ else }}p-notification--negative{{ end }} r-verdict" role="status">
+      <div class="p-notification__content">
+        <h2>{{ .Verdict.Headline }}</h2>
+        {{ if .Verdict.Issues }}
+        <ul>
+          {{ range .Verdict.Issues }}<li><a href="#{{ .Anchor }}">{{ .Name }}</a>: {{ .Detail }}</li>{{ end }}
+        </ul>
+        {{ else }}
+        <p>All {{ .Breakdown.Total }} tests completed without failures.</p>
+        {{ end }}
+      </div>
+    </div>
+
+    <div class="r-stats">
+      <div class="p-card">
+        <p class="r-stat-label">Total tests</p>
+        <p class="r-stat-value">{{ .Breakdown.Total }}</p>
+        <ul class="r-legend" aria-label="Breakdown">
+          <li><span class="r-dot is-passed" aria-hidden="true"></span>{{ .Breakdown.Passed }} passed</li>
+          <li><span class="r-dot is-failed" aria-hidden="true"></span>{{ .Breakdown.Failed }} failed</li>
+          <li><span class="r-dot is-skipped" aria-hidden="true"></span>{{ .Breakdown.Skipped }} skipped</li>
+          {{ if .Breakdown.Pending }}<li><span class="r-dot is-pending" aria-hidden="true"></span>{{ .Breakdown.Pending }} pending</li>{{ end }}
+        </ul>
+      </div>
+      <div class="p-card">
+        <p class="r-stat-label">Pass rate</p>
+        <p class="r-stat-value">{{ if ge .PassRate 0 }}{{ .PassRate }}%{{ else }}&mdash;{{ end }}</p>
+        <div class="r-bar" role="img" aria-label="{{ .Breakdown.Passed }} passed, {{ .Breakdown.Failed }} failed, {{ .Breakdown.Skipped }} skipped, {{ .Breakdown.Pending }} pending out of {{ .Breakdown.Total }}">
+          <span class="is-passed" style="width:{{ percent (.Percent .Breakdown.Passed) }}"></span>
+          <span class="is-failed" style="width:{{ percent (.Percent .Breakdown.Failed) }}"></span>
+          <span class="is-skipped" style="width:{{ percent (.Percent .Breakdown.Skipped) }}"></span>
+          <span class="is-pending" style="width:{{ percent (.Percent .Breakdown.Pending) }}"></span>
+        </div>
+        <p class="r-stat-sub">{{ .Breakdown.Passed }} of {{ .Breakdown.Executed }} executed tests passed</p>
+      </div>
+      <div class="p-card">
+        <p class="r-stat-label">Duration</p>
+        <p class="r-stat-value">{{ formatSeconds .DurationSeconds }}</p>
+        {{ with .LongestArea }}<p class="r-stat-sub">Longest: {{ .Name }} ({{ formatSeconds .DurationSeconds }})</p>{{ end }}
+      </div>
+    </div>
+  </header>
+
+  <section class="r-section" aria-labelledby="h-summary">
+    <h2 class="p-heading--4" id="h-summary">Summary by area</h2>
+    <table class="r-summary">
+      <thead>
+        <tr>
+          <th>Area</th>
+          <th class="r-col-result">Result</th>
+          <th class="is-num">Passed</th>
+          <th class="is-num">Failed</th>
+          <th class="is-num">Skipped</th>
+          <th class="is-num">Duration</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{ range .FeatureAreas }}
+        <tr{{ if .Hook }} class="is-hook"{{ end }}>
+          <td class="r-col-area"><a href="#{{ .Anchor }}">{{ .Name }}</a></td>
+          <td class="r-col-result">{{ if .HasFailures }}<span class="p-chip--negative is-dense is-readonly"><span class="p-chip__value">FAIL</span></span>{{ else }}<span class="p-chip--positive is-dense is-readonly"><span class="p-chip__value">PASS</span></span>{{ end }}</td>
+          <td class="is-num" data-heading="Passed">{{ .Passed }}</td>
+          <td class="is-num{{ if .Failed }} r-fail{{ end }}" data-heading="Failed">{{ .Failed }}</td>
+          <td class="is-num" data-heading="Skipped">{{ .Skipped }}</td>
+          <td class="is-num" data-heading="Duration">{{ formatSeconds .DurationSeconds }}</td>
+        </tr>
+        {{ end }}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="r-section" aria-labelledby="h-areas">
+    <h2 class="p-heading--4" id="h-areas">Results by area</h2>
+
+    {{ range .FeatureAreas }}
+    <details class="r-area{{ if .HasFailures }} has-failures{{ end }}" id="{{ .Anchor }}"{{ if .HasFailures }} open{{ end }}>
+      <summary>
+        <h3 class="r-area-name">{{ .Name }}</h3>
+        {{ with .HookLabel }}<span class="r-area-tag">{{ . }}</span>{{ end }}
+        <span class="r-area-meta">{{ formatSeconds .DurationSeconds }}
+          {{ if .HasFailures }}<span class="p-chip--negative is-dense is-readonly"><span class="p-chip__value">{{ areaChip . }}</span></span>
+          {{ else if or .Skipped .Pending }}<span class="p-chip is-dense is-readonly"><span class="p-chip__value">{{ areaChip . }}</span></span>
+          {{ else }}<span class="p-chip--positive is-dense is-readonly"><span class="p-chip__value">All passed</span></span>{{ end }}
+        </span>
+      </summary>
+      <div class="r-area-body">
+        <table class="r-tests">
+          <thead><tr><th>Test</th><th class="r-col-status">Status</th><th class="r-col-dur">Duration</th></tr></thead>
+          <tbody>
+            {{ range .Tests }}
+            <tr>
+              <td class="r-col-test">{{ .Name }}
+                {{ if .FailureMessage }}<p class="r-msg is-failure">{{ .FailureMessage }}</p>{{ end }}
+                {{ if .SkipReason }}<p class="r-msg is-skip">{{ .SkipReason }}</p>{{ end }}
+                {{ if .FullLog }}<details class="r-log"><summary>View full log</summary><pre><code>{{ .FullLog }}</code></pre></details>{{ end }}
+              </td>
+              <td class="r-col-status"><span class="{{ statusClass .Status }} is-dense is-readonly">{{ with statusIcon .Status }}<i class="{{ . }}" aria-hidden="true"></i>{{ end }}<span class="p-chip__value">{{ statusLabel .Status }}</span></span></td>
+              <td class="r-col-dur">{{ formatSeconds .DurationSeconds }}</td>
+            </tr>
+            {{ end }}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {{ end }}
+  </section>
+
+  <section class="r-section" aria-labelledby="h-adv">
+    <details class="r-area">
+      <summary><h2 class="r-area-name" id="h-adv">Advanced details</h2><span class="r-area-tag">Full test names and labels</span></summary>
+      <div class="r-area-body">
+        <table class="r-labels">
+          <thead><tr><th>Area</th><th>Test</th><th>Result</th><th>Labels</th></tr></thead>
+          <tbody>
+            {{ range .FeatureAreas }}
+            {{ $area := .Name }}{{ $n := .Total }}
+            {{ range $i, $t := .Tests }}
+            <tr>
+              {{ if eq $i 0 }}<td class="r-col-area" rowspan="{{ $n }}">{{ $area }}</td>{{ end }}
+              <td>{{ $t.FullName }}</td>
+              <td class="r-col-result"><span class="{{ statusClass $t.Status }} is-dense is-readonly"><span class="p-chip__value">{{ resultLabel $t.Status }}</span></span></td>
+              <td>{{ range $t.Labels }}<span class="p-chip is-dense is-readonly"><span class="p-chip__value">{{ . }}</span></span>{{ end }}</td>
+            </tr>
+            {{ end }}
+            {{ end }}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </section>
+
+  <footer class="r-footer">Generated by microcloud-e2e-report from the end-to-end test results.</footer>
+</div>
+</main>
+</body>
+</html>
