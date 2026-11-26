@@ -267,6 +267,59 @@ func EnsureInstanceState(conn *Connection, name string, status api.StatusCode) e
 	return nil
 }
 
+// CopyOptions configures the copy made by CopyInstance.
+type CopyOptions struct {
+	// Target is the cluster member to create the copy on ("" lets LXD choose).
+	Target string
+	// InstanceOnly excludes the instance's snapshots from the copy.
+	InstanceOnly bool
+	// Profiles, if set, replaces the profiles of the copy. Needed when copying into a project
+	// that does not have the source instance's profiles.
+	Profiles []string
+	// Devices, if set, replaces the device configuration of the copy.
+	Devices map[string]map[string]string
+}
+
+// CopyInstance copies instance on src to a new instance named newName on dst. src and dst may be
+// scoped to different projects of the same cluster.
+func CopyInstance(src, dst *Connection, instance, newName string, opts CopyOptions) error {
+	inst, _, err := src.Server().GetInstance(instance)
+	if err != nil {
+		return fmt.Errorf("Cannot get instance %q: %w", instance, err)
+	}
+
+	if opts.Profiles != nil {
+		inst.Profiles = opts.Profiles
+	}
+
+	if opts.Devices != nil {
+		inst.Devices = opts.Devices
+	}
+
+	s := dst.Server()
+	if opts.Target != "" {
+		s = s.UseTarget(opts.Target)
+	}
+
+	op, err := s.CopyInstance(src.Server(), *inst, &lxdclient.InstanceCopyArgs{
+		Name:         newName,
+		InstanceOnly: opts.InstanceOnly,
+		// Snapshots record their own profiles, which must also be replaced when the target
+		// project does not have the source's profiles.
+		OverrideSnapshotProfiles: opts.Profiles != nil,
+	})
+	if err != nil {
+		return fmt.Errorf("Cannot copy instance %q to %q in project %q: %w", instance, newName, dst.Project(), err)
+	}
+
+	err = op.Wait()
+	if err != nil {
+		return fmt.Errorf("Cannot copy instance %q to %q in project %q: %w", instance, newName, dst.Project(), err)
+	}
+
+	return nil
+}
+
 // SetInstanceConfig sets the config key to value on instance on conn.
 func SetInstanceConfig(conn *Connection, instance, key, value string) error {
 	inst, etag, err := conn.Server().GetInstance(instance)
