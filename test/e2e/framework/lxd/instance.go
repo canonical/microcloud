@@ -33,11 +33,25 @@ type Spec struct {
 	Fingerprint string
 	// Profile is the single profile to apply to the instance.
 	Profile string
+	// Config, if set, is passed as the instance's own config.
+	Config map[string]string
 }
+
+// AllInterfacesDHCPNetworkConfig is a cloud-init.network-config value that enables DHCPv4/DHCPv6
+// on every network interface the instance has at boot, rather than cloud-init's own default
+// fallback behavior.
+const AllInterfacesDHCPNetworkConfig = `version: 2
+ethernets:
+  alldhcp:
+    match:
+      name: "*"
+    dhcp4: true
+    dhcp6: true
+`
 
 // LaunchInstance creates and starts an instance from spec on conn.
 func LaunchInstance(conn *Connection, spec Spec) error {
-	op, err := conn.Server().UseTarget(spec.Target).CreateInstance(api.InstancesPost{
+	post := api.InstancesPost{
 		Name: spec.Name,
 		Type: spec.Type,
 		Source: api.InstanceSource{
@@ -46,9 +60,12 @@ func LaunchInstance(conn *Connection, spec Spec) error {
 		},
 		InstancePut: api.InstancePut{
 			Profiles: []string{spec.Profile},
+			Config:   spec.Config,
 		},
 		Start: true,
-	})
+	}
+
+	op, err := conn.Server().UseTarget(spec.Target).CreateInstance(post)
 	if err != nil {
 		return fmt.Errorf("Cannot create instance %q on %q: %w", spec.Name, spec.Target, err)
 	}
