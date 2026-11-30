@@ -53,3 +53,63 @@ func discoverNetworkCapabilities(conn *lxd.Connection) (NetworkCapabilities, err
 
 	return caps, nil
 }
+
+// StorageCapabilities reports which storage pools this deployment actually has available.
+type StorageCapabilities struct {
+	// pools maps the name of every fully-created storage pool to the driver backing it. Pools
+	// in any other state are left out: a pool that is still "Pending" on some cluster member
+	// cannot hold volumes yet, so for this suite's purposes it does not exist.
+	pools map[string]string
+}
+
+// HasPool reports whether this deployment has a usable storage pool named name.
+func (c StorageCapabilities) HasPool(name string) bool {
+	_, ok := c.pools[name]
+
+	return ok
+}
+
+// storageCapabilities is the cached *StorageCapabilities returned by GetStorageCapabilities.
+var storageCapabilities *StorageCapabilities
+
+// GetStorageCapabilities returns the shared StorageCapabilities for GetRemoteConnection()'s
+// connection, discovering them lazily on first call and reusing the result on every subsequent
+// call, since the underlying cluster's set of storage pools doesn't change mid-suite.
+func GetStorageCapabilities() (StorageCapabilities, error) {
+	if storageCapabilities != nil {
+		return *storageCapabilities, nil
+	}
+
+	conn, err := GetRemoteConnection()
+	if err != nil {
+		return StorageCapabilities{}, err
+	}
+
+	caps, err := discoverStorageCapabilities(conn)
+	if err != nil {
+		return StorageCapabilities{}, err
+	}
+
+	storageCapabilities = &caps
+
+	return *storageCapabilities, nil
+}
+
+// discoverStorageCapabilities probes conn for the storage pools this specific deployment has.
+func discoverStorageCapabilities(conn *lxd.Connection) (StorageCapabilities, error) {
+	pools, err := lxd.GetStoragePools(conn)
+	if err != nil {
+		return StorageCapabilities{}, err
+	}
+
+	caps := StorageCapabilities{pools: make(map[string]string, len(pools))}
+	for _, pool := range pools {
+		if pool.Status != api.StoragePoolStatusCreated {
+			continue
+		}
+
+		caps.pools[pool.Name] = pool.Driver
+	}
+
+	return caps, nil
+}

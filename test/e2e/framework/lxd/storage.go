@@ -19,6 +19,31 @@ const markerExecTimeout = 1 * time.Minute
 // rather than directly by callers of this package).
 const customVolumeType = "custom"
 
+// LocalPool and RemotePool are the names of the storage pools MicroCloud sets up
+// (service.DefaultZFSPool and service.DefaultCephPool). They are redeclared here rather than
+// imported from the main module, which this suite deliberately does not depend on so that it
+// stays buildable without MicroCloud's dqlite/CGO dependencies.
+const (
+	// LocalPool is backed by a member-local driver (e.g. ZFS), so its volumes belong to a single
+	// cluster member and have to be created with that member as their target.
+	LocalPool = "local"
+
+	// RemotePool is backed by Ceph RBD, so its volumes are cluster-wide and are created without
+	// a target. They can still only be attached to instances on one member at a time.
+	RemotePool = "remote"
+)
+
+// GetStoragePools returns every storage pool on conn, in whatever state it is in (including pools
+// that are not usable yet, e.g. "Pending" ones): it is up to the caller to filter by Status.
+func GetStoragePools(conn *Connection) ([]api.StoragePool, error) {
+	pools, err := conn.Server().GetStoragePools()
+	if err != nil {
+		return nil, fmt.Errorf("Cannot list storage pools: %w", err)
+	}
+
+	return pools, nil
+}
+
 // RandomVolumeName returns a random custom volume name prefixed with prefix, safe to use
 // concurrently across specs.
 func RandomVolumeName(prefix string) string {
