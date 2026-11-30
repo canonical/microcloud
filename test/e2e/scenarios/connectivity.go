@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/canonical/lxd/shared/api"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 
@@ -46,7 +47,7 @@ var _ = ginkgo.Describe("Connectivity", ginkgo.Label("risk-low", "builtin"), gin
 			gomega.Eventually(func(g gomega.Gomega) {
 				status, err := lxd.GetInstanceStatus(conn, name)
 				g.Expect(err).NotTo(gomega.HaveOccurred())
-				g.Expect(status).To(gomega.Equal("Running"))
+				g.Expect(status).To(gomega.Equal(api.Running.String()))
 
 				ipv4, err := lxd.GetInstanceIPv4(conn, name)
 				g.Expect(err).NotTo(gomega.HaveOccurred())
