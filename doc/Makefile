@@ -97,6 +97,13 @@ integrate-pull:
 	cd integration/ && ( git -C microceph fetch || git clone https://github.com/canonical/microceph )
 	git -C integration/microceph reset --hard $(MICROCEPHVERSION)
 
+	# Remove `rst2html` from the MicroCeph docs requirements.
+	@grep -qx 'rst2html' integration/microceph/docs/requirements.txt || \
+		{ echo "ERROR: 'rst2html' not found in MicroCeph docs/requirements.txt. Update the integration."; exit 1; }
+	sed -i '/^rst2html$$/d' integration/microceph/docs/requirements.txt
+	@! grep -qx 'rst2html' integration/microceph/docs/requirements.txt || \
+		{ echo "ERROR: Failed to remove 'rst2html' from MicroCeph docs/requirements.txt."; exit 1; }
+
 	cd integration/ && ( git -C microovn fetch || git clone https://github.com/canonical/microovn )
 	git -C integration/microovn reset --hard $(MICROOVNVERSION)
 
