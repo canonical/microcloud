@@ -56,25 +56,27 @@ var _ = ginkgo.Describe("Connectivity", ginkgo.Label("risk-low", "builtin"), gin
 		}
 	})
 
-	ginkgo.When("every instance attempts to reach every other instance's SSH port", func() {
-		ginkgo.It("all probes succeed", func() {
-			conn, err := framework.GetRemoteConnection()
-			gomega.Expect(err).NotTo(gomega.HaveOccurred())
+	ginkgo.Context("OVN", func() {
+		ginkgo.When("every instance attempts to reach every other instance's SSH port", func() {
+			ginkgo.It("all probes succeed", func() {
+				conn, err := framework.GetRemoteConnection()
+				gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-			for _, src := range instances {
-				for _, dst := range instances {
-					if src == dst {
-						continue
+				for _, src := range instances {
+					for _, dst := range instances {
+						if src == dst {
+							continue
+						}
+
+						ginkgo.By(fmt.Sprintf("%s => %s", src, dst))
+
+						gomega.Eventually(func(g gomega.Gomega) {
+							output, err := lxd.ProbeSSHReachability(conn, src, dst)
+							g.Expect(err).NotTo(gomega.HaveOccurred(), "output: %s", output)
+						}).WithTimeout(connectivityTimeout).WithPolling(lxd.DefaultRetryInterval).Should(gomega.Succeed())
 					}
-
-					ginkgo.By(fmt.Sprintf("%s => %s", src, dst))
-
-					gomega.Eventually(func(g gomega.Gomega) {
-						output, err := lxd.ProbeSSHReachability(conn, src, dst)
-						g.Expect(err).NotTo(gomega.HaveOccurred(), "output: %s", output)
-					}).WithTimeout(connectivityTimeout).WithPolling(lxd.DefaultRetryInterval).Should(gomega.Succeed())
 				}
-			}
+			})
 		})
 	})
 })
