@@ -24,6 +24,19 @@ const markerFilePath = volumeMountPath + "/marker.txt"
 // volumeMountDevice is the disk device name every volume is attached under.
 const volumeMountDevice = "testvolume"
 
+// skipUnlessPool skips the running spec unless this deployment actually has the named storage
+// pool, so that a MicroCloud set up without the matching service (e.g. without MicroCeph, leaving
+// it with no "remote" pool) reports a skip rather than failing with a confusing "pool not found"
+// from deep inside the spec.
+func skipUnlessPool(pool string) {
+	caps, err := framework.GetStorageCapabilities()
+	gomega.Expect(err).NotTo(gomega.HaveOccurred())
+
+	if !caps.HasPool(pool) {
+		ginkgo.Skip(fmt.Sprintf("No %q storage pool available on this deployment", pool))
+	}
+}
+
 // launchStorageTestInstance launches a container targeted at member, with devices (if non-nil)
 // attached from its very first boot and registers its cleanup.
 func launchStorageTestInstance(conn *lxd.Connection, prefix, member, fingerprint string, devices map[string]map[string]string) (string, error) {
@@ -76,6 +89,8 @@ var _ = ginkgo.Describe("Storage lifecycle", ginkgo.Label("risk-low", "builtin")
 
 	ginkgo.DescribeTable("create, attach, reattach, delete volumes",
 		func(pool string, clustered bool) {
+			skipUnlessPool(pool)
+
 			memberA := members[0]
 			memberB := members[0]
 			if clustered && len(members) > 1 {
@@ -137,12 +152,14 @@ var _ = ginkgo.Describe("Storage lifecycle", ginkgo.Label("risk-low", "builtin")
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			gomega.Expect(names).NotTo(gomega.ContainElement(volume))
 		},
-		ginkgo.Entry("when storage backend is local (per-node)", "local", false),
-		ginkgo.Entry("when storage backend is remote (clustered)", "remote", true),
+		ginkgo.Entry("when storage backend is local (per-node)", lxd.LocalPool, false),
+		ginkgo.Entry("when storage backend is remote (clustered)", lxd.RemotePool, true),
 	)
 
 	ginkgo.DescribeTable("rename volumes",
 		func(pool string, clustered bool) {
+			skipUnlessPool(pool)
+
 			member := members[0]
 
 			oldName := lxd.RandomVolumeName("e2e-vol-")
@@ -201,12 +218,15 @@ var _ = ginkgo.Describe("Storage lifecycle", ginkgo.Label("risk-low", "builtin")
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			gomega.Expect(got).To(gomega.Equal(marker))
 		},
-		ginkgo.Entry("when storage backend is local (per-node)", "local", false),
-		ginkgo.Entry("when storage backend is remote (clustered)", "remote", true),
+		ginkgo.Entry("when storage backend is local (per-node)", lxd.LocalPool, false),
+		ginkgo.Entry("when storage backend is remote (clustered)", lxd.RemotePool, true),
 	)
 
 	ginkgo.Context("move volumes", func() {
 		ginkgo.It("moves a volume from local storage into clustered storage", func() {
+			skipUnlessPool(lxd.LocalPool)
+			skipUnlessPool(lxd.RemotePool)
+
 			originMember := members[0]
 			otherMember := members[0]
 			if len(members) > 1 {
@@ -214,17 +234,17 @@ var _ = ginkgo.Describe("Storage lifecycle", ginkgo.Label("risk-low", "builtin")
 			}
 
 			name := lxd.RandomVolumeName("e2e-vol-")
-			currentPool := "local"
+			currentPool := lxd.LocalPool
 
 			ginkgo.DeferCleanup(func() error {
 				return lxd.DeleteVolume(conn, currentPool, name)
 			})
 
-			err := lxd.CreateVolume(conn, "local", name, originMember, storageVolumeSize)
+			err := lxd.CreateVolume(conn, lxd.LocalPool, name, originMember, storageVolumeSize)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 			instance, err := launchStorageTestInstance(conn, "e2e-storage-mv-", originMember, containerFingerprint, map[string]map[string]string{
-				volumeMountDevice: lxd.DiskDeviceConfig("local", name, volumeMountPath),
+				volumeMountDevice: lxd.DiskDeviceConfig(lxd.LocalPool, name, volumeMountPath),
 			})
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
@@ -238,21 +258,21 @@ var _ = ginkgo.Describe("Storage lifecycle", ginkgo.Label("risk-low", "builtin")
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 			ginkgo.By("Moving the volume from local to remote")
-			err = lxd.MoveVolumeToPool(conn, "local", name, "remote", name)
+			err = lxd.MoveVolumeToPool(conn, lxd.LocalPool, name, lxd.RemotePool, name)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
-			currentPool = "remote"
+			currentPool = lxd.RemotePool
 
-			localNames, err := lxd.GetVolumeNames(conn, "local")
+			localNames, err := lxd.GetVolumeNames(conn, lxd.LocalPool)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			gomega.Expect(localNames).NotTo(gomega.ContainElement(name))
 
-			remoteNames, err := lxd.GetVolumeNames(conn, "remote")
+			remoteNames, err := lxd.GetVolumeNames(conn, lxd.RemotePool)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			gomega.Expect(remoteNames).To(gomega.ContainElement(name))
 
 			ginkgo.By("Attaching it to an instance on a different member and starting it")
 			otherInstance, err := launchStorageTestInstance(conn, "e2e-storage-mv-dst-", otherMember, containerFingerprint, map[string]map[string]string{
-				volumeMountDevice: lxd.DiskDeviceConfig("remote", name, volumeMountPath),
+				volumeMountDevice: lxd.DiskDeviceConfig(lxd.RemotePool, name, volumeMountPath),
 			})
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
@@ -264,19 +284,21 @@ var _ = ginkgo.Describe("Storage lifecycle", ginkgo.Label("risk-low", "builtin")
 
 	ginkgo.Context("copy volumes", func() {
 		ginkgo.It("copies a volume, leaving the original intact", func() {
+			skipUnlessPool(lxd.RemotePool)
+
 			member := members[0]
 
 			original := lxd.RandomVolumeName("e2e-vol-")
-			ginkgo.DeferCleanup(lxd.DeleteVolume, conn, "remote", original)
+			ginkgo.DeferCleanup(lxd.DeleteVolume, conn, lxd.RemotePool, original)
 
-			err := lxd.CreateVolume(conn, "remote", original, "", storageVolumeSize)
+			err := lxd.CreateVolume(conn, lxd.RemotePool, original, "", storageVolumeSize)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 			const originalDevice = "original"
 			const originalPath = "/mnt/original"
 
 			instance, err := launchStorageTestInstance(conn, "e2e-storage-cp-", member, containerFingerprint, map[string]map[string]string{
-				originalDevice: lxd.DiskDeviceConfig("remote", original, originalPath),
+				originalDevice: lxd.DiskDeviceConfig(lxd.RemotePool, original, originalPath),
 			})
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
@@ -292,12 +314,12 @@ var _ = ginkgo.Describe("Storage lifecycle", ginkgo.Label("risk-low", "builtin")
 
 			ginkgo.By("Copying the volume to a new random name, same pool")
 			copyName := lxd.RandomVolumeName("e2e-vol-copy-")
-			ginkgo.DeferCleanup(lxd.DeleteVolume, conn, "remote", copyName)
+			ginkgo.DeferCleanup(lxd.DeleteVolume, conn, lxd.RemotePool, copyName)
 
-			err = lxd.CopyVolume(conn, "remote", original, copyName)
+			err = lxd.CopyVolume(conn, lxd.RemotePool, original, copyName)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-			names, err := lxd.GetVolumeNames(conn, "remote")
+			names, err := lxd.GetVolumeNames(conn, lxd.RemotePool)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			gomega.Expect(names).To(gomega.ContainElement(original))
 			gomega.Expect(names).To(gomega.ContainElement(copyName))
@@ -306,10 +328,10 @@ var _ = ginkgo.Describe("Storage lifecycle", ginkgo.Label("risk-low", "builtin")
 			const copyDevice = "copy"
 			const copyPath = "/mnt/copy"
 
-			err = lxd.AttachVolumeToInstance(conn, "remote", original, instance, originalDevice, originalPath)
+			err = lxd.AttachVolumeToInstance(conn, lxd.RemotePool, original, instance, originalDevice, originalPath)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-			err = lxd.AttachVolumeToInstance(conn, "remote", copyName, instance, copyDevice, copyPath)
+			err = lxd.AttachVolumeToInstance(conn, lxd.RemotePool, copyName, instance, copyDevice, copyPath)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 			err = lxd.EnsureInstanceState(conn, instance, api.Running)
