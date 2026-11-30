@@ -248,8 +248,7 @@ func EnsureInstanceState(conn *Connection, name string, status api.StatusCode) e
 
 // ProbeSSHReachability attempts, once, to open a TCP connection from inside src to dst's SSH port,
 // returning the combined stdout/stderr output. It returns an error if dst has no IPv4 address yet,
-// the probe could not be started, or it exited non-zero -- callers are expected to wrap this in
-// their own retry logic (e.g. Gomega's Eventually) while dst is still booting.
+// the probe could not be started, or it exited non-zero.
 func ProbeSSHReachability(conn *Connection, src, dst string) (output string, err error) {
 	dstIPv4, err := GetInstanceIPv4(conn, dst)
 	if err != nil {
@@ -260,6 +259,15 @@ func ProbeSSHReachability(conn *Connection, src, dst string) (output string, err
 		return "", fmt.Errorf("Instance %q has no IPv4 address yet", dst)
 	}
 
+	return ProbeAddressReachability(conn, src, dstIPv4)
+}
+
+// ProbeAddressReachability attempts, once, to open a TCP connection from inside src (an instance
+// name) to dstAddr's SSH port, returning the combined stdout/stderr output. dstAddr is a raw
+// address literal (IPv4 or IPv6) rather than an instance name, so this also works for probing an
+// address that no longer belongs to any live instance (e.g. after a NIC was detached). It returns
+// an error if the probe could not be started or it exited non-zero.
+func ProbeAddressReachability(conn *Connection, src, dstAddr string) (output string, err error) {
 	// The connection attempt is bounded to probeTimeout: bash's /dev/tcp has no timeout of its
 	// own, and a genuinely unreachable destination (as opposed to one that actively refuses the
 	// connection) would otherwise block for the kernel's default TCP SYN-retry duration (commonly
@@ -272,16 +280,16 @@ func ProbeSSHReachability(conn *Connection, src, dst string) (output string, err
 	const execTimeout = 10 * time.Second
 
 	command := []string{"timeout", strconv.Itoa(int(probeTimeout.Seconds())), "bash", "-c",
-		fmt.Sprintf("grep -qm1 ^SSH- < /dev/tcp/%s/%d", dstIPv4, sshProbePort)}
+		fmt.Sprintf("grep -qm1 ^SSH- < /dev/tcp/%s/%d", dstAddr, sshProbePort)}
 
 	stdout, stderr, rc, err := ExecInInstanceOn(conn.Server(), src, command, nil, execTimeout)
 	output = stdout + stderr
 	if err != nil {
-		return output, fmt.Errorf("Cannot probe from %q to %s:%d: %w", src, dstIPv4, sshProbePort, err)
+		return output, fmt.Errorf("Cannot probe from %q to %s:%d: %w", src, dstAddr, sshProbePort, err)
 	}
 
 	if rc != 0 {
-		return output, fmt.Errorf("Cannot probe from %q to %s:%d: exited with code %d", src, dstIPv4, sshProbePort, rc)
+		return output, fmt.Errorf("Cannot probe from %q to %s:%d: exited with code %d", src, dstAddr, sshProbePort, rc)
 	}
 
 	return output, nil
