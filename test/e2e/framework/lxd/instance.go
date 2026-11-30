@@ -211,25 +211,36 @@ func GetInstanceStatus(conn *Connection, name string) (string, error) {
 	return state.Status, nil
 }
 
-// EnsureInstanceRunning starts the instance on conn if it's currently stopped.
-func EnsureInstanceRunning(conn *Connection, name string) error {
+// EnsureInstanceState moves the instance on conn to the given status (api.Running or
+// api.Stopped) if it is not already in it.
+func EnsureInstanceState(conn *Connection, name string, status api.StatusCode) error {
+	var action string
+	switch status {
+	case api.Running:
+		action = "start"
+	case api.Stopped:
+		action = "stop"
+	default:
+		return fmt.Errorf("Unsupported instance state %q", status)
+	}
+
 	state, _, err := conn.Server().GetInstanceState(name)
 	if err != nil {
 		return fmt.Errorf("Cannot get state of instance %q: %w", name, err)
 	}
 
-	if state.Status == api.Running.String() {
+	if state.Status == status.String() {
 		return nil
 	}
 
-	op, err := conn.Server().UpdateInstanceState(name, api.InstanceStatePut{Action: "start"}, "")
+	op, err := conn.Server().UpdateInstanceState(name, api.InstanceStatePut{Action: action}, "")
 	if err != nil {
-		return fmt.Errorf("Cannot start instance %q: %w", name, err)
+		return fmt.Errorf("Cannot %s instance %q: %w", action, name, err)
 	}
 
 	err = op.Wait()
 	if err != nil {
-		return fmt.Errorf("Cannot start instance %q: %w", name, err)
+		return fmt.Errorf("Cannot %s instance %q: %w", action, name, err)
 	}
 
 	return nil
