@@ -7,10 +7,10 @@ import (
 )
 
 // EnsureProfile creates or deletes the e2e-testing profile (a root disk on the "remote" pool and
-// an eth0 NIC on the "default" network), depending on create. Both directions are idempotent:
-// creating an already-existing profile, or deleting a nonexistent one, is not an error. Mirrors
-// the profile the suite's former Terraform-based setup used to create.
-func (p *Provisioner) EnsureProfile(profileName string, create bool) error {
+// an eth0 NIC on networkName), depending on create. Both directions are idempotent: creating an
+// already-existing profile, or deleting a nonexistent one, is not an error. Mirrors the profile
+// the suite's former Terraform-based setup used to create.
+func (p *Provisioner) EnsureProfile(profileName, networkName string, create bool) error {
 	if create {
 		return lxd.CreateProfile(p.conn, profileName, api.ProfilePut{
 			Config: map[string]string{
@@ -26,7 +26,7 @@ func (p *Provisioner) EnsureProfile(profileName string, create bool) error {
 				},
 				"eth0": {
 					"type":    "nic",
-					"network": "default",
+					"network": networkName,
 				},
 			},
 		})

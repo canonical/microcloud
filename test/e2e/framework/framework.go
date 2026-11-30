@@ -50,7 +50,7 @@ func SetupProcess() []byte {
 	p, err := GetProvisioner()
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	_, _, err = p.SetupEnvironment(ProjectName, ProfileName, SkipLaunchVMs())
+	_, _, err = p.SetupEnvironment(ProjectName, ProfileName, SharedNetworkName, SkipLaunchVMs())
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 	return nil
@@ -72,5 +72,5 @@ func TeardownProcess() {
 	p, err := GetProvisioner()
 	gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-	gomega.Expect(p.TeardownEnvironment(ProjectName, ProfileName)).To(gomega.Succeed())
+	gomega.Expect(p.TeardownEnvironment(ProjectName, ProfileName, SharedNetworkName)).To(gomega.Succeed())
 }

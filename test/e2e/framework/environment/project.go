@@ -15,6 +15,7 @@ func (p *Provisioner) EnsureProject(projectName string, create bool) error {
 			Config: map[string]string{
 				"features.images":          "true",
 				"features.profiles":        "true",
+				"features.networks":        "true",
 				"features.storage.volumes": "true",
 				"features.storage.buckets": "true",
 			},
