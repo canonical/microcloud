@@ -16,6 +16,9 @@ import (
 	"github.com/canonical/microcloud/microcloud/service"
 )
 
+// defaultCephPoolSize is Ceph's default osd_pool_default_size.
+const defaultCephPoolSize int64 = 3
+
 // ServicesClusterCmd represents the /1.0/services/cluster/{name} API on MicroCloud.
 var ServicesClusterCmd = func(sh *service.Handler) microTypes.Endpoint {
 	return microTypes.Endpoint{
@@ -119,33 +122,17 @@ func removeClusterMember(state microTypes.State, r *http.Request) microTypes.Res
 				return err
 			}
 
-			diskCount := 0
-			for _, disk := range disks {
-				if disk.Location != name {
-					diskCount++
-				}
-			}
-
 			pools, err := cephService.GetPools(r.Context(), "")
 			if err != nil {
 				return err
 			}
 
-			poolsToUpdate := []string{}
-			for _, pool := range pools {
-				if pool.Size > int64(diskCount) {
-					poolsToUpdate = append(poolsToUpdate, pool.Pool)
+			poolUpdate := cephPoolReplicationUpdate(disks, pools, name)
+			if poolUpdate != nil {
+				err = cephService.PoolSetReplicationFactor(r.Context(), *poolUpdate, "")
+				if err != nil {
+					return err
 				}
-			}
-
-			// MicroCeph requires to pass an empty string to set the default pool size.
-			if len(poolsToUpdate) == 0 {
-				poolsToUpdate = []string{""}
-			}
-
-			err = cephService.PoolSetReplicationFactor(r.Context(), cephTypes.PoolPut{Pools: poolsToUpdate, Size: int64(diskCount)}, "")
-			if err != nil {
-				return err
 			}
 		}
 
@@ -160,4 +147,45 @@ func removeClusterMember(state microTypes.State, r *http.Request) microTypes.Res
 	}
 
 	return microTypes.EmptySyncResponse
+}
+
+// cephPoolReplicationUpdate determines whether Ceph pool replication factors need to be lowered
+// before removing memberName. It returns nil when the remaining OSDs already satisfy all pools
+// and osd_pool_default_size should be preserved.
+func cephPoolReplicationUpdate(disks cephTypes.Disks, pools []cephTypes.Pool, memberName string) *cephTypes.PoolPut {
+	var diskCount int64
+	for _, disk := range disks {
+		if disk.Location != memberName {
+			diskCount++
+		}
+	}
+
+	if diskCount == 0 {
+		return nil
+	}
+
+	poolsToUpdate := []string{}
+	for _, pool := range pools {
+		if pool.Size > diskCount {
+			poolsToUpdate = append(poolsToUpdate, pool.Pool)
+		}
+	}
+
+	if len(poolsToUpdate) > 0 {
+		return &cephTypes.PoolPut{
+			Pools: poolsToUpdate,
+			Size:  diskCount,
+		}
+	}
+
+	// If the remaining OSDs drop below Ceph's default replication factor and no pool update
+	// already lowered it, pass an empty pool name so MicroCeph lowers osd_pool_default_size.
+	if diskCount < defaultCephPoolSize {
+		return &cephTypes.PoolPut{
+			Pools: []string{""},
+			Size:  diskCount,
+		}
+	}
+
+	return nil
 }
