@@ -588,8 +588,13 @@ EOF
   if [ -n "${child_processes}" ]; then
     for p in ${child_processes}; do
       kill -9 "${p}" || true
+      wait "${p}" 2>/dev/null || true
     done
   fi
+
+  # Clear micro04's abandoned joining session from the rejected preseed above.
+  lxc exec micro04 -- snap restart microcloud
+  lxc exec micro04 --env TEST_CONSOLE=0 -- microcloud waitready --timeout 60
 
   # Growing micro04 without Ceph disks or a Ceph internal subnet succeeds.
   grow_preseed="$(cat << EOF
