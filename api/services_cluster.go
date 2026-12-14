@@ -74,7 +74,7 @@ func removeClusterMember(state microTypes.State, r *http.Request) microTypes.Res
 			return microTypes.SmartError(err)
 		}
 
-		proxyHost, err := findMicroCephRemovalTarget(r.Context(), state.Name(), name, cloudMembers, func(ctx context.Context, peerHost string) (map[string]string, error) {
+		proxyHost, err := findMicroCephRemovalTarget(r.Context(), state.Name(), name, force, cloudMembers, func(ctx context.Context, peerHost string) (map[string]string, error) {
 			return cephProbe.RemoteClusterMembers(ctx, nil, peerHost)
 		})
 		if err != nil {
@@ -207,11 +207,13 @@ func removeClusterMember(state microTypes.State, r *http.Request) microTypes.Res
 
 // findMicroCephRemovalTarget probes MicroCloud peers for a MicroCeph cluster.
 // It returns a MicroCeph peer host to forward removal to when targetName is in MicroCeph,
-// an empty string when targetName is not in MicroCeph, or an error if no MicroCeph peer could be reached.
+// an empty string when targetName is not in MicroCeph, or an error if targetName is in MicroCeph
+// with no other reachable MicroCeph peer or if membership cannot be determined.
 func findMicroCephRemovalTarget(
 	ctx context.Context,
 	localName string,
 	targetName string,
+	force bool,
 	cloudMembers map[string]string,
 	probeCeph func(ctx context.Context, peerAddr string) (map[string]string, error),
 ) (string, error) {
@@ -261,6 +263,25 @@ func findMicroCephRemovalTarget(
 
 	if probeErr != nil {
 		return "", fmt.Errorf("Cannot check MicroCeph membership for %q: no MicroCeph member reachable (%w)", targetName, probeErr)
+	}
+
+	// No other MicroCloud peer runs MicroCeph; probe the target itself so MicroCeph
+	// removal is not silently skipped when the target is the sole MicroCeph peer.
+	targetAddr, ok := cloudMembers[targetName]
+	if ok && targetName != localName {
+		targetHost, _, err := net.SplitHostPort(targetAddr)
+		if err != nil {
+			targetHost = targetAddr
+		}
+
+		cluster, err := probeCeph(ctx, targetHost)
+		if err != nil {
+			if !api.StatusErrorCheck(err, http.StatusNotFound) && !api.StatusErrorCheck(err, http.StatusServiceUnavailable) && !force {
+				return "", fmt.Errorf("Cannot check MicroCeph membership for %q: no MicroCeph member reachable (%w)", targetName, err)
+			}
+		} else if cluster[targetName] != "" {
+			return "", fmt.Errorf("Cannot remove MicroCeph member %q from %q: no other online MicroCeph member is available", targetName, localName)
+		}
 	}
 
 	return "", nil

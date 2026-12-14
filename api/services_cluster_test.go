@@ -31,7 +31,7 @@ func TestFindMicroCephRemovalTarget(t *testing.T) {
 			return nil, api.StatusErrorf(http.StatusNotFound, "socket not found")
 		}
 
-		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "ceph1", members, probe)
+		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "ceph1", false, members, probe)
 		require.NoError(t, err)
 		require.Equal(t, "10.0.0.2", target)
 	})
@@ -47,7 +47,7 @@ func TestFindMicroCephRemovalTarget(t *testing.T) {
 			return nil, api.StatusErrorf(http.StatusNotFound, "socket not found")
 		}
 
-		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "comp2", members, probe)
+		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "comp2", false, members, probe)
 		require.NoError(t, err)
 		require.Empty(t, target)
 	})
@@ -59,7 +59,7 @@ func TestFindMicroCephRemovalTarget(t *testing.T) {
 			return nil, api.StatusErrorf(http.StatusNotFound, "socket not found")
 		}
 
-		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "comp2", members, probe)
+		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "comp2", false, members, probe)
 		require.NoError(t, err)
 		require.Empty(t, target)
 	})
@@ -71,7 +71,7 @@ func TestFindMicroCephRemovalTarget(t *testing.T) {
 			return nil, errors.New("connection refused")
 		}
 
-		_, err := findMicroCephRemovalTarget(context.Background(), "comp1", "ceph1", members, probe)
+		_, err := findMicroCephRemovalTarget(context.Background(), "comp1", "ceph1", false, members, probe)
 		require.Error(t, err)
 		require.ErrorContains(t, err, `Cannot check MicroCeph membership for "ceph1": no MicroCeph member reachable`)
 	})
@@ -91,8 +91,50 @@ func TestFindMicroCephRemovalTarget(t *testing.T) {
 			return nil, api.StatusErrorf(http.StatusNotFound, "socket not found")
 		}
 
-		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "ceph1", members, probe)
+		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "ceph1", false, members, probe)
 		require.NoError(t, err)
 		require.Equal(t, "10.0.0.2", target)
+	})
+
+	t.Run("Errors when target is the sole MicroCeph peer in a two-member cluster", func(t *testing.T) {
+		t.Parallel()
+
+		twoNode := map[string]string{
+			"ceph1": "10.0.0.1:9443",
+			"comp1": "10.0.0.3:9443",
+		}
+
+		probe := func(ctx context.Context, addr string) (map[string]string, error) {
+			if addr == "10.0.0.1" {
+				return map[string]string{"ceph1": "10.0.0.1:7443"}, nil
+			}
+
+			return nil, api.StatusErrorf(http.StatusNotFound, "socket not found")
+		}
+
+		_, err := findMicroCephRemovalTarget(context.Background(), "comp1", "ceph1", false, twoNode, probe)
+		require.Error(t, err)
+		require.ErrorContains(t, err, `Cannot remove MicroCeph member "ceph1" from "comp1": no other online MicroCeph member is available`)
+	})
+
+	t.Run("Allows forced local removal of an unreachable peer in a two-member cluster without MicroCeph", func(t *testing.T) {
+		t.Parallel()
+
+		twoNode := map[string]string{
+			"comp1": "10.0.0.3:9443",
+			"comp2": "10.0.0.4:9443",
+		}
+
+		probe := func(ctx context.Context, addr string) (map[string]string, error) {
+			return nil, errors.New("connection refused")
+		}
+
+		_, err := findMicroCephRemovalTarget(context.Background(), "comp1", "comp2", false, twoNode, probe)
+		require.Error(t, err)
+		require.ErrorContains(t, err, `Cannot check MicroCeph membership for "comp2": no MicroCeph member reachable`)
+
+		target, err := findMicroCephRemovalTarget(context.Background(), "comp1", "comp2", true, twoNode, probe)
+		require.NoError(t, err)
+		require.Empty(t, target)
 	})
 }
