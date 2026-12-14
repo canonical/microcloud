@@ -65,6 +65,6 @@ A MicroCloud cluster that uses MicroCeph can admit members without the `microcep
 Those members join MicroCloud and LXD (and MicroOVN, when present), skip MicroCeph, and do not require an interface on the Ceph internal replication network.
 
 - Do not configure `storage.ceph` disks for a member without MicroCeph.
-- If the cluster has Ceph remote storage pools (`remote` or `remote-fs`), populate `/etc/ceph/ceph.conf` (mode `0644`, omitting MicroCeph-specific keys such as `run dir`) and `/etc/ceph/ceph.client.admin.keyring` (mode `0600`) on the joining machine before joining, with network reachability to the Ceph public network.
+- If the cluster has Ceph remote storage pools (`remote` or `remote-fs`), populate `/etc/ceph/ceph.conf` (mode `0644`, omitting MicroCeph-specific keys such as `run dir`) and `/etc/ceph/ceph.client.admin.keyring` (mode `0600`) on the joining machine before joining, with network connectivity to the Ceph public network.
   When the `microceph` snap is absent, the LXD snap reads `/etc/ceph` from the host automatically.
 - Update `/etc/ceph/ceph.conf` on members without MicroCeph whenever Ceph monitor membership changes.
