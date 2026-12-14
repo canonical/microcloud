@@ -618,4 +618,26 @@ EOF
   lxc exec micro04 -- lxc query '/1.0/storage-pools/remote-fs?target=micro04' | jq -e '.status == "Created"'
   lxc exec micro04 -- lxc storage volume create remote non-ceph-vol size=16MiB
   lxc exec micro04 -- lxc storage volume delete remote non-ceph-vol
+
+  # Status must not report micro04 as an error from either a Ceph or non-Ceph member.
+  for m in micro01 micro04; do
+    status_out="$(lxc exec "${m}" -- microcloud status)"
+    if grep -q "MicroCloud members not found in MicroCeph" <<< "${status_out}"; then
+      echo "ERROR: Unexpected MicroCeph orphan error on ${m}:"
+      echo "${status_out}"
+      exit 1
+    fi
+  done
+
+  # Removing a Ceph-hosting member from the non-MicroCeph member proxies MicroCeph removal.
+  lxc exec micro04 -- microcloud remove micro03
+  lxc exec micro01 -- lxc cluster list --format json | jq -e 'length == 3 and (map(.server_name) | index("micro03") == null)'
+  lxc exec micro01 -- microcloud cluster list --format json | jq -e 'length == 3 and (map(.name) | index("micro03") == null)'
+  lxc exec micro01 -- microceph cluster list --format json | jq -e 'length == 2 and (map(.name) | index("micro03") == null)'
+
+  # Removing the non-MicroCeph member from a Ceph-hosting member succeeds cleanly.
+  lxc exec micro01 -- microcloud remove micro04
+  lxc exec micro01 -- lxc cluster list --format json | jq -e 'length == 2 and (map(.server_name) | index("micro04") == null)'
+  lxc exec micro01 -- microcloud cluster list --format json | jq -e 'length == 2 and (map(.name) | index("micro04") == null)'
+  lxc exec micro01 -- microceph cluster list --format json | jq -e 'length == 2'
 }
