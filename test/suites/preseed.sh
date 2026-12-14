@@ -484,7 +484,7 @@ EOF
   done
 
   # Grow a MicroCeph cluster with a member that has no MicroCeph and no Ceph internal subnet.
-  reset_systems 4 2 1
+  reset_systems 4 2 2
 
   ceph_cluster_subnet_prefix="10.2.123"
   ceph_cluster_subnet_iface="enp7s0"
@@ -541,6 +541,7 @@ EOF
   lxc exec micro02 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "$preseed" &
   lxc exec micro03 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "$preseed" &
   lxc exec micro01 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "$preseed"
+  wait
 
   lxc exec micro01 -- tail -1 out | grep "MicroCloud is ready" -q
   lxc exec micro02 -- tail -2 out | head -1 | grep "Successfully joined the MicroCloud cluster and closing the session" -q
@@ -607,9 +608,19 @@ EOF
 
   lxc exec micro04 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "${grow_preseed}" &
   lxc exec micro01 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "${grow_preseed}"
+  wait
 
   lxc exec micro01 -- tail -1 out | grep "MicroCloud is ready" -q
   lxc exec micro04 -- tail -2 out | head -1 | grep "Successfully joined the MicroCloud cluster and closing the session" -q
+
+  # Wait for member roles to refresh from the next heartbeat before status/removal checks.
+  for _ in $(seq 1 40) ; do
+    if lxc exec micro01 --env "TEST_CONSOLE=0" -- microcloud cluster list | grep -q PENDING ; then
+      sleep 1
+    else
+      break
+    fi
+  done
 
   lxc exec micro01 -- lxc cluster list --format json | jq -e 'length == 4'
   lxc exec micro01 -- microcloud cluster list --format json | jq -e 'length == 4'
@@ -621,7 +632,7 @@ EOF
 
   # Status must not report micro04 as an error from either a Ceph or non-Ceph member.
   for m in micro01 micro04; do
-    status_out="$(lxc exec "${m}" -- microcloud status)"
+    status_out="$(lxc exec "${m}" --env "TEST_CONSOLE=0" -- microcloud status)"
     if grep -q "MicroCloud members not found in MicroCeph" <<< "${status_out}"; then
       echo "ERROR: Unexpected MicroCeph orphan error on ${m}:"
       echo "${status_out}"
@@ -630,13 +641,18 @@ EOF
   done
 
   # Removing a Ceph-hosting member from the non-MicroCeph member proxies MicroCeph removal.
-  lxc exec micro04 -- microcloud remove micro03
+  # Force is required because micro03 hosts an OSD, local default volumes, and shrinks MicroCeph below 3 members.
+  lxc exec micro04 --env "TEST_CONSOLE=0" -- microcloud remove micro03 --force
   lxc exec micro01 -- lxc cluster list --format json | jq -e 'length == 3 and (map(.server_name) | index("micro03") == null)'
   lxc exec micro01 -- microcloud cluster list --format json | jq -e 'length == 3 and (map(.name) | index("micro03") == null)'
   lxc exec micro01 -- microceph cluster list --format json | jq -e 'length == 2 and (map(.name) | index("micro03") == null)'
 
-  # Removing the non-MicroCeph member from a Ceph-hosting member succeeds cleanly.
-  lxc exec micro01 -- microcloud remove micro04
+  # Removing the non-MicroCeph member cleanly (without --force) from a Ceph-hosting member succeeds once its default local volumes are removed.
+  lxc exec micro01 -- lxc config unset storage.images_volume --target micro04
+  lxc exec micro01 -- lxc config unset storage.backups_volume --target micro04
+  lxc exec micro01 -- lxc storage volume delete local images --target micro04
+  lxc exec micro01 -- lxc storage volume delete local backups --target micro04
+  lxc exec micro01 --env "TEST_CONSOLE=0" -- microcloud remove micro04
   lxc exec micro01 -- lxc cluster list --format json | jq -e 'length == 2 and (map(.server_name) | index("micro04") == null)'
   lxc exec micro01 -- microcloud cluster list --format json | jq -e 'length == 2 and (map(.name) | index("micro04") == null)'
   lxc exec micro01 -- microceph cluster list --format json | jq -e 'length == 2'
