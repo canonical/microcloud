@@ -9,6 +9,11 @@ sudo microcloud remove <name>
 
 Run {command}`microcloud status` on any of the remaining cluster members to verify the removal.
 
+```{note}
+In a cluster where only some members run MicroCeph, you can run {command}`microcloud remove` from any cluster member.
+When removing a MicroCeph member from a machine without MicroCeph installed, MicroCloud forwards the removal request to an online MicroCeph member.
+```
+
 Before removing the cluster member, ensure that there are no LXD instances, storage volumes, or MicroCeph OSDs located on it.
 
 See {ref}`how to remove instances <lxd:instances-manage-delete>` in the LXD documentation.
