@@ -237,6 +237,7 @@ func (s *statusSuite) Test_statusWarnings() {
 					Address: "10.0.0.102",
 					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
 						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline)},
+						types.MicroCeph:  nil,
 						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline)},
 					},
 				},
@@ -467,6 +468,56 @@ func (s *statusSuite) Test_statusWarnings() {
 			},
 			expectedWarnings: []Warning{},
 		},
+		{
+			desc: "4 node MicroCloud with 3 MicroCeph members and 1 non-MicroCeph member",
+			statuses: []types.Status{
+				{
+					Name:    "micro01",
+					Address: "10.0.0.101",
+					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
+						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroOVN:   {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroCeph:  {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline)},
+						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+					},
+					OSDs: cephTypes.Disks{{OSD: 0}},
+				},
+				{
+					Name:    "micro02",
+					Address: "10.0.0.102",
+					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
+						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroOVN:   {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroCeph:  {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline)},
+						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+					},
+					OSDs: cephTypes.Disks{{OSD: 1}},
+				},
+				{
+					Name:    "micro03",
+					Address: "10.0.0.103",
+					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
+						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroOVN:   {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroCeph:  {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline)},
+						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+					},
+					OSDs: cephTypes.Disks{{OSD: 2}},
+				},
+				{
+					Name:    "micro04",
+					Address: "10.0.0.104",
+					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
+						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroOVN:   {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+					},
+				},
+			},
+			expectedWarnings: []Warning{
+				{Level: Warn, Message: "MicroCeph is not found on micro04"},
+			},
+		},
 	}
 
 	for i, c := range cases {
@@ -489,4 +540,9 @@ func (s *statusSuite) Test_statusWarnings() {
 			}
 		}
 	}
+
+	// Verify status compiled from the non-MicroCeph member itself still evaluates MicroCeph health without errors.
+	partialStatuses := cases[len(cases)-1].statuses
+	warningsFromNonCeph := compileWarnings("micro04", partialStatuses)
+	s.Equal(Warnings{{Level: Warn, Message: "MicroCeph is not found on micro04"}}, warningsFromNonCeph)
 }
