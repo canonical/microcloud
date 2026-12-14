@@ -281,6 +281,43 @@ Confirm the cluster's health:
 sudo microcloud status
 ```
 
+(howto-upgrade-microcloud-2-to-3-example)=
+### Example: Upgrade from MicroCloud 2 to 3
+
+Use the commands below to upgrade all components from MicroCloud 2 to MicroCloud 3.
+
+Omit the `--cohort="+"` flag if the snap is already `in-cohort`. If unsure, refer to {ref}`howto-update-sync`.
+
+First, upgrade MicroCeph on all cluster members, one by one:
+
+```bash
+sudo snap refresh microceph --channel=tentacle/stable --cohort="+"
+```
+
+Next, upgrade MicroOVN on all cluster members, one by one:
+
+```bash
+sudo snap refresh microovn --channel=26.03/stable --cohort="+"
+```
+
+Next, upgrade LXD on all cluster members, _in parallel_:
+
+```bash
+sudo snap refresh lxd --channel=6/stable --cohort="+"
+```
+
+Finally, upgrade MicroCloud on all cluster members, one by one:
+
+```bash
+sudo snap refresh microcloud --channel=3/stable
+```
+
+Confirm the cluster's health:
+
+```bash
+sudo microcloud status
+```
+
 (howto-update-upgrade-proxy)=
 ## Use an Enterprise Store Proxy
 
