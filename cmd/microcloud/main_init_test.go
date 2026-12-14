@@ -426,3 +426,77 @@ func TestAddPeersIssuesTokensBeforeEachJoin(t *testing.T) {
 		t.Errorf("Local system should not join or receive tokens")
 	}
 }
+
+func TestAddPeersSkipsMicroCephForNonCephPeer(t *testing.T) {
+	serviceTypes := []types.ServiceType{types.LXD, types.MicroCeph, types.MicroOVN}
+	tracker := &joinTracker{t: t, tokens: map[string]string{}, issued: map[string]int{}, joined: map[string]bool{}}
+
+	stateDir := t.TempDir()
+	clusterCert, err := shared.KeyPairAndCA(stateDir, string(microTypes.ClusterCertificateName), shared.CertServer, shared.CertOptions{})
+	if err != nil {
+		t.Fatalf("Failed to generate cluster certificate: %v", err)
+	}
+
+	server := httptest.NewUnstartedServer(tracker)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{clusterCert.KeyPair()}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	cloud, err := service.NewCloudService("local", "10.0.0.1", stateDir)
+	if err != nil {
+		t.Fatalf("Failed to create MicroCloud service: %v", err)
+	}
+
+	handler := &service.Handler{Name: "local", Services: map[types.ServiceType]service.Service{types.MicroCloud: cloud}}
+	for _, serviceType := range serviceTypes {
+		handler.Services[serviceType] = &tokenTestService{serviceType: serviceType, tracker: tracker}
+	}
+
+	localServices := map[types.ServiceType]map[string]string{types.MicroCloud: {"local": "10.0.0.1"}}
+	for _, serviceType := range serviceTypes {
+		localServices[serviceType] = map[string]string{"local": "10.0.0.1"}
+	}
+
+	address := server.Listener.Addr().String()
+	localServices[types.MicroCloud]["ceph-peer"] = address
+	localServices[types.MicroCloud]["compute-peer"] = address
+
+	cfg := initConfig{
+		systems: map[string]InitSystem{
+			"local": {ServerInfo: multicast.ServerInfo{Name: "local", Address: "10.0.0.1"}},
+			"ceph-peer": {ServerInfo: multicast.ServerInfo{
+				Name:    "ceph-peer",
+				Address: address,
+				Services: map[types.ServiceType]string{
+					types.MicroCloud: "3.4.0",
+					types.LXD:        "6.10",
+					types.MicroCeph:  "20.2.1",
+					types.MicroOVN:   "26.03",
+				},
+			}},
+			"compute-peer": {ServerInfo: multicast.ServerInfo{
+				Name:    "compute-peer",
+				Address: address,
+				Services: map[types.ServiceType]string{
+					types.MicroCloud: "3.4.0",
+					types.LXD:        "6.10",
+					types.MicroOVN:   "26.03",
+				},
+			}},
+		},
+		state: map[string]service.SystemInformation{"local": {ExistingServices: localServices}},
+	}
+
+	_, err = cfg.addPeers(handler)
+	if err != nil {
+		t.Fatalf("Failed to add peers: %v", err)
+	}
+
+	if tracker.issued["ceph-peer"] != 3 {
+		t.Errorf("Issued %d tokens for ceph-peer, expected 3", tracker.issued["ceph-peer"])
+	}
+
+	if tracker.issued["compute-peer"] != 2 {
+		t.Errorf("Issued %d tokens for compute-peer, expected 2 (LXD and MicroOVN only)", tracker.issued["compute-peer"])
+	}
+}

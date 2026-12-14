@@ -304,7 +304,7 @@ func (c *initConfig) RunPreseed(cmd *cobra.Command) error {
 					ServerInfo: multicast.ServerInfo{
 						Name:     name,
 						Address:  address,
-						Services: services,
+						Services: existingMemberServices(existingClusters, services, name),
 					},
 				}
 			}
@@ -672,7 +672,7 @@ func (p *Preseed) findInterfaceAndNetworkForAddress(address string) (*net.Interf
 func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map[types.ServiceType]string) (map[string]InitSystem, error) {
 	c.systems = make(map[string]InitSystem, len(p.Systems))
 	if c.bootstrap {
-		c.systems[s.Name] = InitSystem{ServerInfo: multicast.ServerInfo{Name: s.Name}}
+		c.systems[s.Name] = InitSystem{ServerInfo: multicast.ServerInfo{Name: s.Name, Services: installedServices}}
 	}
 
 	expectedSystems := make([]string, 0, len(p.Systems))
@@ -908,6 +908,11 @@ func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map
 		}
 	}
 
+	cephTargets := map[string]bool{}
+	if s.Services[types.MicroCeph] != nil {
+		cephTargets = c.cephSystems()
+	}
+
 	directCephMatches := map[string]int{}
 	directZFSMatches := map[string]int{}
 	for peer, system := range c.systems {
@@ -918,6 +923,10 @@ func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map
 				directLocal = sys.Storage.Local
 				directCeph = sys.Storage.Ceph
 			}
+		}
+
+		if len(directCeph) > 0 && !cephTargets[peer] {
+			return nil, fmt.Errorf("Cannot configure Ceph disks on %q: MicroCeph is not installed", peer)
 		}
 
 		// Setup directly specified disks for ZFS pool.
@@ -960,9 +969,13 @@ func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map
 			checkFilterZFS[system.Name] = true
 		}
 
-		if len(system.Storage.Ceph) == 0 {
+		if len(system.Storage.Ceph) == 0 && cephTargets[system.Name] {
 			checkFilterCeph[system.Name] = true
 		}
+	}
+
+	if len(p.Storage.Ceph) > 0 && s.Services[types.MicroCeph] == nil {
+		return nil, errors.New("Cannot use Ceph disk filter: MicroCeph is not installed")
 	}
 
 	if len(checkFilterCeph) == 0 && len(p.Storage.Ceph) > 0 {
@@ -1132,7 +1145,7 @@ func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map
 	}
 
 	// Initialize Ceph network if specified.
-	if c.bootstrap {
+	if c.bootstrap && len(cephTargets) > 0 {
 		var initializedMicroCephSystem *InitSystem
 		for peer, system := range c.systems {
 			if c.state[peer].ExistingServices[types.MicroCeph][peer] != "" {
@@ -1167,13 +1180,14 @@ func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map
 		}
 
 		if internalCephNetwork != "" {
-			internalCephNetworkValidatedInterfaces, err := c.validateCephInterfacesForSubnet(lxd, addressedInterfaces, internalCephNetwork)
+			internalCephNetworkValidatedInterfaces, err := c.validateCephInterfacesForSubnet(lxd, addressedInterfaces, cephTargets, internalCephNetwork)
 			if err != nil {
 				return nil, fmt.Errorf("Failed to validate Ceph internal network: %w", err)
 			}
 
 			// Update systems with their internal Ceph network representation.
-			for peer, system := range c.systems {
+			for peer := range cephTargets {
+				system := c.systems[peer]
 				peerCephValidatedInterfaces := internalCephNetworkValidatedInterfaces[peer]
 				if len(peerCephValidatedInterfaces) == 0 {
 					continue
@@ -1184,7 +1198,8 @@ func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map
 			}
 		} else {
 			bootstrapSystem := c.systems[s.Name]
-			for peer, system := range c.systems {
+			for peer := range cephTargets {
+				system := c.systems[peer]
 				system.MicroCephInternalNetwork = &NetworkInterfaceInfo{Interface: bootstrapSystem.MicroCloudInternalNetwork.Interface, Subnet: bootstrapSystem.MicroCloudInternalNetwork.Subnet, IP: bootstrapSystem.MicroCloudInternalNetwork.IP}
 				c.systems[peer] = system
 			}
@@ -1198,13 +1213,14 @@ func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map
 		}
 
 		if publicCephNetwork != "" {
-			publicCephNetworkValidatedInterfaces, err := c.validateCephInterfacesForSubnet(lxd, addressedInterfaces, publicCephNetwork)
+			publicCephNetworkValidatedInterfaces, err := c.validateCephInterfacesForSubnet(lxd, addressedInterfaces, cephTargets, publicCephNetwork)
 			if err != nil {
 				return nil, fmt.Errorf("Failed to validate Ceph public network: %w", err)
 			}
 
 			// Update systems with their public Ceph network representation.
-			for peer, system := range c.systems {
+			for peer := range cephTargets {
+				system := c.systems[peer]
 				peerCephValidatedInterfaces := publicCephNetworkValidatedInterfaces[peer]
 				if len(peerCephValidatedInterfaces) == 0 {
 					continue
@@ -1215,26 +1231,27 @@ func (p *Preseed) Parse(s *service.Handler, c *initConfig, installedServices map
 			}
 		} else {
 			bootstrapSystem := c.systems[s.Name]
-			for peer, system := range c.systems {
+			for peer := range cephTargets {
+				system := c.systems[peer]
 				system.MicroCephPublicNetwork = &NetworkInterfaceInfo{Interface: bootstrapSystem.MicroCloudInternalNetwork.Interface, Subnet: bootstrapSystem.MicroCloudInternalNetwork.Subnet, IP: bootstrapSystem.MicroCloudInternalNetwork.IP}
 				c.systems[peer] = system
 			}
 		}
-	} else {
+	} else if !c.bootstrap && s.Services[types.MicroCeph] != nil && len(cephTargets) > 0 {
 		localPublicCephNetwork, localInternalCephNetwork, err := getTargetCephNetworks(s, nil)
 		if err != nil {
 			return nil, err
 		}
 
 		if localInternalCephNetwork != nil && localInternalCephNetwork.String() != "" && localInternalCephNetwork.String() != c.lookupSubnet.String() {
-			_, err = c.validateCephInterfacesForSubnet(lxd, addressedInterfaces, localInternalCephNetwork.String())
+			_, err = c.validateCephInterfacesForSubnet(lxd, addressedInterfaces, cephTargets, localInternalCephNetwork.String())
 			if err != nil {
 				return nil, fmt.Errorf("Failed to validate Ceph internal network: %w", err)
 			}
 		}
 
 		if localPublicCephNetwork != nil && localPublicCephNetwork.String() != "" && localPublicCephNetwork.String() != c.lookupSubnet.String() {
-			_, err = c.validateCephInterfacesForSubnet(lxd, addressedInterfaces, localPublicCephNetwork.String())
+			_, err = c.validateCephInterfacesForSubnet(lxd, addressedInterfaces, cephTargets, localPublicCephNetwork.String())
 			if err != nil {
 				return nil, fmt.Errorf("Failed to validate Ceph public network: %w", err)
 			}

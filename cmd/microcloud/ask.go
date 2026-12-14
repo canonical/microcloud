@@ -557,10 +557,42 @@ func (c *initConfig) askLocalPool(sh *service.Handler) error {
 	return nil
 }
 
-// validateCephInterfacesForSubnet validates ceph network interfaces for a subnet.
-// It returns a map of [NetworkInterfaceInfo] structs for each cluster member.
-func (c *initConfig) validateCephInterfacesForSubnet(lxdService *service.LXDService, availableCephNetworkInterfaces map[string]map[string]service.DedicatedInterface, askedCephSubnet string) (validatedCephInterfaces map[string][]NetworkInterfaceInfo, err error) {
-	validatedCephInterfacesData, err := lxdService.ValidateCephInterfaces(askedCephSubnet, availableCephNetworkInterfaces)
+// cephSystems returns the names of systems in c.systems that have MicroCeph installed.
+func (c *initConfig) cephSystems() map[string]bool {
+	targets := make(map[string]bool, len(c.systems))
+	for name, system := range c.systems {
+		if system.ServerInfo.Services[types.MicroCeph] != "" {
+			targets[name] = true
+		}
+	}
+
+	return targets
+}
+
+// existingMemberServices returns the subset of services that an existing cluster member participates in.
+func existingMemberServices(existingClusters map[types.ServiceType]map[string]string, services map[types.ServiceType]string, name string) map[types.ServiceType]string {
+	memberServices := make(map[types.ServiceType]string, len(services))
+	for svcType, version := range services {
+		if existingClusters[svcType][name] != "" {
+			memberServices[svcType] = version
+		}
+	}
+
+	return memberServices
+}
+
+// validateCephInterfacesForSubnet validates ceph network interfaces for a subnet on targetSystems.
+// It returns a map of [NetworkInterfaceInfo] structs for each validated member.
+func (c *initConfig) validateCephInterfacesForSubnet(lxdService *service.LXDService, availableCephNetworkInterfaces map[string]map[string]service.DedicatedInterface, targetSystems map[string]bool, askedCephSubnet string) (validatedCephInterfaces map[string][]NetworkInterfaceInfo, err error) {
+	scopedInterfaces := make(map[string]map[string]service.DedicatedInterface, len(targetSystems))
+	for systemName := range targetSystems {
+		ifaces, ok := availableCephNetworkInterfaces[systemName]
+		if ok {
+			scopedInterfaces[systemName] = ifaces
+		}
+	}
+
+	validatedCephInterfacesData, err := lxdService.ValidateCephInterfaces(askedCephSubnet, scopedInterfaces)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to validate Ceph interfaces for subnet %q: %w", askedCephSubnet, err)
 	}
@@ -593,9 +625,8 @@ func (c *initConfig) validateCephInterfacesForSubnet(lxdService *service.LXDServ
 		validatedCephInterfaces[peer] = networkInterfaces
 	}
 
-	// Even though not all the cluster members might have OSDs,
-	// we check that all the machines have at least one interface to sustain the Ceph network
-	for systemName := range c.systems {
+	// Check that every MicroCeph system has at least one interface in the Ceph subnet.
+	for systemName := range targetSystems {
 		if len(validatedCephInterfacesData[systemName]) == 0 {
 			return nil, fmt.Errorf("Not enough network interfaces found with an IP within the given CIDR subnet on %q.\nYou need at least one interface per cluster member.", systemName)
 		}
@@ -608,9 +639,9 @@ func (c *initConfig) validateCephInterfacesForSubnet(lxdService *service.LXDServ
 // If the system passed as an argument is nil, we will fetch the local Ceph network configuration.
 // In case either the public or internal network is not set in the configuration, a nil IP network is returned.
 func getTargetCephNetworks(sh *service.Handler, s *InitSystem) (publicCephNetwork *net.IPNet, internalCephNetwork *net.IPNet, err error) {
-	microCephService := sh.Services[types.MicroCeph].(*service.CephService)
-	if microCephService == nil {
-		return nil, nil, errors.New("Failed to get MicroCeph service")
+	microCephService, ok := sh.Services[types.MicroCeph].(*service.CephService)
+	if !ok || microCephService == nil {
+		return nil, nil, errors.New("Cannot get MicroCeph service")
 	}
 
 	var cephAddr string
@@ -1573,10 +1604,15 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 		}
 	}
 
+	cephTargets := c.cephSystems()
+	if len(cephTargets) == 0 {
+		return nil
+	}
+
 	lxd := sh.Services[types.LXD].(*service.LXDService)
 	if internalCephNetwork != nil {
 		if internalCephNetwork.String() != "" && internalCephNetwork.String() != c.lookupSubnet.String() {
-			_, err := c.validateCephInterfacesForSubnet(lxd, availableCephNetworkInterfaces, internalCephNetwork.String())
+			_, err := c.validateCephInterfacesForSubnet(lxd, availableCephNetworkInterfaces, cephTargets, internalCephNetwork.String())
 			if err != nil {
 				return err
 			}
@@ -1587,7 +1623,7 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 
 	if publicCephNetwork != nil {
 		if publicCephNetwork.String() != "" && publicCephNetwork.String() != c.lookupSubnet.String() {
-			_, err := c.validateCephInterfacesForSubnet(lxd, availableCephNetworkInterfaces, publicCephNetwork.String())
+			_, err := c.validateCephInterfacesForSubnet(lxd, availableCephNetworkInterfaces, cephTargets, publicCephNetwork.String())
 			if err != nil {
 				return err
 			}
@@ -1607,7 +1643,7 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 
 	var internalCephNetworkValidatedInterfaces map[string][]NetworkInterfaceInfo
 	if internalCephSubnet != microCloudInternalNetworkAddrCIDR {
-		internalCephNetworkValidatedInterfaces, err = c.validateCephInterfacesForSubnet(lxd, availableCephNetworkInterfaces, internalCephSubnet)
+		internalCephNetworkValidatedInterfaces, err = c.validateCephInterfacesForSubnet(lxd, availableCephNetworkInterfaces, cephTargets, internalCephSubnet)
 		if err != nil {
 			return err
 		}
@@ -1640,7 +1676,7 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 
 	var publicCephNetworkValidatedInterfaces map[string][]NetworkInterfaceInfo
 	if publicCephSubnet != internalCephSubnet && publicCephSubnet != microCloudInternalNetworkAddrCIDR {
-		publicCephNetworkValidatedInterfaces, err = c.validateCephInterfacesForSubnet(lxd, availableCephNetworkInterfaces, publicCephSubnet)
+		publicCephNetworkValidatedInterfaces, err = c.validateCephInterfacesForSubnet(lxd, availableCephNetworkInterfaces, cephTargets, publicCephSubnet)
 		if err != nil {
 			return err
 		}

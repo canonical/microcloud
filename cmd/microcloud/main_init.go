@@ -221,6 +221,10 @@ func (c *initConfig) runInteractive(cmd *cobra.Command, args []string) error {
 		services[s.Type()] = version
 	}
 
+	bootstrapSystem := c.systems[c.name]
+	bootstrapSystem.ServerInfo.Services = services
+	c.systems[c.name] = bootstrapSystem
+
 	var reverter *revert.Reverter
 	if c.setupMany {
 		err = c.runSession(context.Background(), s, types.SessionInitiating, c.sessionTimeout, func(gw *cloudClient.WebsocketGateway) error {
@@ -486,6 +490,12 @@ func (c *initConfig) addPeers(sh *service.Handler) (revert.Hook, error) {
 		err := sh.RunConcurrent("", "", func(s service.Service) error {
 			// Skip MicroCloud as the cluster is already formed.
 			if s.Type() == types.MicroCloud {
+				return nil
+			}
+
+			// Skip MicroCeph for peers that reported their installed services without MicroCeph.
+			peerServices := c.systems[peer].ServerInfo.Services
+			if s.Type() == types.MicroCeph && len(peerServices) > 0 && peerServices[types.MicroCeph] == "" {
 				return nil
 			}
 
