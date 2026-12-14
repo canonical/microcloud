@@ -195,13 +195,17 @@ func (c *cmdStatus) run(cmd *cobra.Command, args []string) error {
 		statusByName[s.Name] = s
 	}
 
-	// Format and colorize cells of the table.
+	// Format and colorize cells of the table using a merged cluster view so status run
+	// on a non-MicroCeph member still reflects MicroCeph member states from peers.
+	referenceStatus := localStatus
+	referenceStatus.Clusters = mergedServiceClusters(cfg.name, statuses)
+
 	rows := make([][]string, 0, len(statuses))
 	for _, s := range statuses {
-		rows = append(rows, formatStatusRow(localStatus, s))
+		rows = append(rows, formatStatusRow(referenceStatus, s))
 	}
 
-	for _, member := range localStatus.Clusters[types.MicroCloud] {
+	for _, member := range referenceStatus.Clusters[types.MicroCloud] {
 		_, ok := statusByName[member.Name]
 		if ok {
 			continue
@@ -210,10 +214,10 @@ func (c *cmdStatus) run(cmd *cobra.Command, args []string) error {
 		status := types.Status{
 			Name:     member.Name,
 			Address:  member.Address.Addr().String(),
-			Clusters: localStatus.Clusters,
+			Clusters: referenceStatus.Clusters,
 		}
 
-		rows = append(rows, formatStatusRow(localStatus, status))
+		rows = append(rows, formatStatusRow(referenceStatus, status))
 	}
 
 	// Sort the rows by the Name column.
@@ -225,6 +229,28 @@ func (c *cmdStatus) run(cmd *cobra.Command, args []string) error {
 	fmt.Println(tui.NewTable(headers, rows))
 
 	return nil
+}
+
+// mergedServiceClusters returns the cluster view for each service, preferring the local member's
+// view when it runs the service and falling back to a peer's view otherwise.
+func mergedServiceClusters(localName string, statuses []types.Status) map[types.ServiceType][]microTypes.ClusterMember {
+	allServices := []types.ServiceType{types.LXD, types.MicroCeph, types.MicroOVN, types.MicroCloud}
+	serviceClusters := make(map[types.ServiceType][]microTypes.ClusterMember, len(allServices))
+
+	for _, s := range statuses {
+		for _, svc := range allServices {
+			members, ok := s.Clusters[svc]
+			if !ok || len(members) == 0 {
+				continue
+			}
+
+			if s.Name == localName || len(serviceClusters[svc]) == 0 {
+				serviceClusters[svc] = members
+			}
+		}
+	}
+
+	return serviceClusters
 }
 
 // compileWarnings returns a set of warnings based on the given set of statuses. The name supplied should be the local cluster name.
@@ -251,7 +277,7 @@ func compileWarnings(name string, statuses []types.Status) Warnings {
 	// Track which members returned status and which have MicroCeph installed.
 	reportedSystems := make(map[string]bool, len(statuses))
 	cephInstalled := make(map[string]bool, len(statuses))
-	serviceClusters := make(map[types.ServiceType][]microTypes.ClusterMember, 4)
+	serviceClusters := mergedServiceClusters(name, statuses)
 
 	allServices := []types.ServiceType{types.LXD, types.MicroCeph, types.MicroOVN, types.MicroCloud}
 	for _, s := range statuses {
@@ -271,13 +297,6 @@ func compileWarnings(name string, statuses []types.Status) Warnings {
 				}
 
 				uninstalledServices[service] = append(uninstalledServices[service], s.Name)
-				continue
-			}
-
-			// Prefer the local node's cluster view when it runs the service; otherwise
-			// fall back to a peer's view so status works when invoked on a non-MicroCeph member.
-			if s.Name == name || len(serviceClusters[service]) == 0 {
-				serviceClusters[service] = members
 			}
 		}
 	}

@@ -545,4 +545,52 @@ func (s *statusSuite) Test_statusWarnings() {
 	partialStatuses := cases[len(cases)-1].statuses
 	warningsFromNonCeph := compileWarnings("micro04", partialStatuses)
 	s.Equal(Warnings{{Level: Warn, Message: "MicroCeph is not found on micro04"}}, warningsFromNonCeph)
+
+	// Verify foreign (non-MicroCloud) MicroCeph members are still flagged as unmanaged alongside a non-MicroCeph member.
+	foreignCephStatuses := make([]types.Status, len(partialStatuses))
+	for i, st := range partialStatuses {
+		copied := st
+		copied.Clusters = make(map[types.ServiceType][]microTypes.ClusterMember, len(st.Clusters))
+		for k, v := range st.Clusters {
+			copied.Clusters[k] = append([]microTypes.ClusterMember(nil), v...)
+		}
+
+		if len(copied.Clusters[types.MicroCeph]) > 0 {
+			copied.Clusters[types.MicroCeph] = append(copied.Clusters[types.MicroCeph], genMember("external-ceph", microTypes.MemberOnline))
+		}
+
+		foreignCephStatuses[i] = copied
+	}
+
+	warningsWithForeign := compileWarnings("micro04", foreignCephStatuses)
+	s.ElementsMatch(Warnings{
+		{Level: Warn, Message: "MicroCeph is not found on micro04"},
+		{Level: Warn, Message: "Found MicroCeph systems not managed by MicroCloud: external-ceph"},
+	}, warningsWithForeign)
+
+	// Verify formatStatusRow invoked from a non-MicroCeph member reflects an offline MicroCeph peer using mergedServiceClusters.
+	offlineCephStatuses := make([]types.Status, len(partialStatuses))
+	for i, st := range partialStatuses {
+		copied := st
+		copied.Clusters = make(map[types.ServiceType][]microTypes.ClusterMember, len(st.Clusters))
+		for k, v := range st.Clusters {
+			members := append([]microTypes.ClusterMember(nil), v...)
+			if k == types.MicroCeph {
+				for j := range members {
+					if members[j].Name == "micro02" {
+						members[j].Status = microTypes.MemberUnreachable
+					}
+				}
+			}
+
+			copied.Clusters[k] = members
+		}
+
+		offlineCephStatuses[i] = copied
+	}
+
+	refStatus := offlineCephStatuses[3] // micro04 (non-MicroCeph)
+	refStatus.Clusters = mergedServiceClusters("micro04", offlineCephStatuses)
+	row := formatStatusRow(refStatus, offlineCephStatuses[1]) // micro02
+	s.Contains(row[5], string(microTypes.MemberUnreachable))
 }
