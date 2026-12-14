@@ -242,10 +242,11 @@ func TestValidateSystemsMultiSystem(t *testing.T) {
 type joinTracker struct {
 	t *testing.T
 
-	mu     sync.Mutex
-	tokens map[string]string // Token to the peer it was issued for.
-	issued map[string]int    // Peer to the number of tokens issued for it.
-	joined map[string]bool
+	mu             sync.Mutex
+	tokens         map[string]string // Token to the peer it was issued for.
+	issued         map[string]int    // Peer to the number of tokens issued for it.
+	joined         map[string]bool
+	serviceMembers map[types.ServiceType]map[string]bool
 }
 
 // issue records a token for the peer and returns it.
@@ -264,13 +265,13 @@ func (j *joinTracker) issue(serviceType types.ServiceType, peer string) string {
 	return token
 }
 
-// members returns the local system and the peers that have joined.
-func (j *joinTracker) members() map[string]string {
+// members returns the local system and the peers that have joined the given service.
+func (j *joinTracker) members(serviceType types.ServiceType) map[string]string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
 	members := map[string]string{"local": "10.0.0.1"}
-	for peer := range j.joined {
+	for peer := range j.serviceMembers[serviceType] {
 		members[peer] = peer
 	}
 
@@ -331,6 +332,17 @@ func (j *joinTracker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	j.joined[peer] = true
+	if j.serviceMembers == nil {
+		j.serviceMembers = map[types.ServiceType]map[string]bool{}
+	}
+
+	for _, token := range cfg.Tokens {
+		if j.serviceMembers[token.Service] == nil {
+			j.serviceMembers[token.Service] = map[string]bool{}
+		}
+
+		j.serviceMembers[token.Service][peer] = true
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(lxdAPI.Response{Type: lxdAPI.SyncResponse, Status: "Success", StatusCode: http.StatusOK, Metadata: json.RawMessage("null")})
@@ -357,7 +369,7 @@ func (s *tokenTestService) DeleteToken(ctx context.Context, tokenName string, ad
 }
 
 func (s *tokenTestService) ClusterMembers(ctx context.Context) (map[string]string, error) {
-	return s.tracker.members(), nil
+	return s.tracker.members(s.serviceType), nil
 }
 
 func TestAddPeersIssuesTokensBeforeEachJoin(t *testing.T) {
@@ -498,5 +510,13 @@ func TestAddPeersSkipsMicroCephForNonCephPeer(t *testing.T) {
 
 	if tracker.issued["compute-peer"] != 2 {
 		t.Errorf("Issued %d tokens for compute-peer, expected 2 (LXD and MicroOVN only)", tracker.issued["compute-peer"])
+	}
+
+	if !tracker.serviceMembers[types.MicroCeph]["ceph-peer"] {
+		t.Errorf("Expected ceph-peer to join MicroCeph")
+	}
+
+	if tracker.serviceMembers[types.MicroCeph]["compute-peer"] {
+		t.Errorf("Expected compute-peer not to join MicroCeph")
 	}
 }
