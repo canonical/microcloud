@@ -237,6 +237,7 @@ func (s *statusSuite) Test_statusWarnings() {
 					Address: "10.0.0.102",
 					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
 						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline)},
+						types.MicroCeph:  nil,
 						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline)},
 					},
 				},
@@ -467,6 +468,56 @@ func (s *statusSuite) Test_statusWarnings() {
 			},
 			expectedWarnings: []Warning{},
 		},
+		{
+			desc: "4 node MicroCloud with 3 MicroCeph members and 1 non-MicroCeph member",
+			statuses: []types.Status{
+				{
+					Name:    "micro01",
+					Address: "10.0.0.101",
+					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
+						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroOVN:   {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroCeph:  {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline)},
+						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+					},
+					OSDs: cephTypes.Disks{{OSD: 0}},
+				},
+				{
+					Name:    "micro02",
+					Address: "10.0.0.102",
+					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
+						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroOVN:   {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroCeph:  {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline)},
+						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+					},
+					OSDs: cephTypes.Disks{{OSD: 1}},
+				},
+				{
+					Name:    "micro03",
+					Address: "10.0.0.103",
+					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
+						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroOVN:   {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroCeph:  {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline)},
+						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+					},
+					OSDs: cephTypes.Disks{{OSD: 2}},
+				},
+				{
+					Name:    "micro04",
+					Address: "10.0.0.104",
+					Clusters: map[types.ServiceType][]microTypes.ClusterMember{
+						types.MicroCloud: {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.MicroOVN:   {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+						types.LXD:        {genMember("micro01", microTypes.MemberOnline), genMember("micro02", microTypes.MemberOnline), genMember("micro03", microTypes.MemberOnline), genMember("micro04", microTypes.MemberOnline)},
+					},
+				},
+			},
+			expectedWarnings: []Warning{
+				{Level: Warn, Message: "MicroCeph is not found on micro04"},
+			},
+		},
 	}
 
 	for i, c := range cases {
@@ -489,4 +540,57 @@ func (s *statusSuite) Test_statusWarnings() {
 			}
 		}
 	}
+
+	// Verify status compiled from the non-MicroCeph member itself still evaluates MicroCeph health without errors.
+	partialStatuses := cases[len(cases)-1].statuses
+	warningsFromNonCeph := compileWarnings("micro04", partialStatuses)
+	s.Equal(Warnings{{Level: Warn, Message: "MicroCeph is not found on micro04"}}, warningsFromNonCeph)
+
+	// Verify foreign (non-MicroCloud) MicroCeph members are still flagged as unmanaged alongside a non-MicroCeph member.
+	foreignCephStatuses := make([]types.Status, len(partialStatuses))
+	for i, st := range partialStatuses {
+		copied := st
+		copied.Clusters = make(map[types.ServiceType][]microTypes.ClusterMember, len(st.Clusters))
+		for k, v := range st.Clusters {
+			copied.Clusters[k] = append([]microTypes.ClusterMember(nil), v...)
+		}
+
+		if len(copied.Clusters[types.MicroCeph]) > 0 {
+			copied.Clusters[types.MicroCeph] = append(copied.Clusters[types.MicroCeph], genMember("external-ceph", microTypes.MemberOnline))
+		}
+
+		foreignCephStatuses[i] = copied
+	}
+
+	warningsWithForeign := compileWarnings("micro04", foreignCephStatuses)
+	s.ElementsMatch(Warnings{
+		{Level: Warn, Message: "MicroCeph is not found on micro04"},
+		{Level: Warn, Message: "Found MicroCeph systems not managed by MicroCloud: external-ceph"},
+	}, warningsWithForeign)
+
+	// Verify formatStatusRow invoked from a non-MicroCeph member reflects an offline MicroCeph peer using mergedServiceClusters.
+	offlineCephStatuses := make([]types.Status, len(partialStatuses))
+	for i, st := range partialStatuses {
+		copied := st
+		copied.Clusters = make(map[types.ServiceType][]microTypes.ClusterMember, len(st.Clusters))
+		for k, v := range st.Clusters {
+			members := append([]microTypes.ClusterMember(nil), v...)
+			if k == types.MicroCeph {
+				for j := range members {
+					if members[j].Name == "micro02" {
+						members[j].Status = microTypes.MemberUnreachable
+					}
+				}
+			}
+
+			copied.Clusters[k] = members
+		}
+
+		offlineCephStatuses[i] = copied
+	}
+
+	refStatus := offlineCephStatuses[3] // micro04 (non-MicroCeph)
+	refStatus.Clusters = mergedServiceClusters("micro04", offlineCephStatuses)
+	row := formatStatusRow(refStatus, offlineCephStatuses[1]) // micro02
+	s.Contains(row[5], string(microTypes.MemberUnreachable))
 }

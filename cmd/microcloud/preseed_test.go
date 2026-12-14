@@ -2,11 +2,16 @@ package main
 
 import (
 	"errors"
+	"net"
 	"testing"
 
 	"github.com/canonical/lxd/shared/api"
 	"github.com/canonical/lxd/shared/units"
 	"github.com/stretchr/testify/suite"
+
+	"github.com/canonical/microcloud/microcloud/api/types"
+	"github.com/canonical/microcloud/microcloud/multicast"
+	"github.com/canonical/microcloud/microcloud/service"
 )
 
 type preseedSuite struct {
@@ -466,4 +471,132 @@ func (s *preseedSuite) Test_address() {
 			s.Equal(c.address, addr)
 		}
 	}
+}
+
+func (s *preseedSuite) Test_cephSystems() {
+	cfg := initConfig{
+		systems: map[string]InitSystem{
+			"n1": {ServerInfo: multicast.ServerInfo{Name: "n1", Services: map[types.ServiceType]string{types.MicroCloud: "3.4", types.LXD: "6.10", types.MicroCeph: "20.2.1"}}},
+			"n2": {ServerInfo: multicast.ServerInfo{Name: "n2", Services: map[types.ServiceType]string{types.MicroCloud: "3.4", types.LXD: "6.10"}}},
+			"n3": {ServerInfo: multicast.ServerInfo{Name: "n3", Services: map[types.ServiceType]string{types.MicroCloud: "3.4", types.LXD: "6.10", types.MicroCeph: "20.2.1"}}},
+		},
+	}
+
+	s.Equal(map[string]bool{"n1": true, "n3": true}, cfg.cephSystems())
+}
+
+func (s *preseedSuite) Test_existingMemberServices() {
+	services := map[types.ServiceType]string{
+		types.MicroCloud: "3.4",
+		types.LXD:        "6.10",
+		types.MicroCeph:  "20.2.1",
+	}
+
+	existing := map[types.ServiceType]map[string]string{
+		types.MicroCloud: {"n1": "10.0.0.1", "n4": "10.0.0.4"},
+		types.LXD:        {"n1": "10.0.0.1", "n4": "10.0.0.4"},
+		types.MicroCeph:  {"n1": "10.0.0.1"},
+	}
+
+	s.Equal(services, existingMemberServices(existing, services, "n1"))
+	s.Equal(map[types.ServiceType]string{
+		types.MicroCloud: "3.4",
+		types.LXD:        "6.10",
+	}, existingMemberServices(existing, services, "n4"))
+}
+
+func (s *preseedSuite) Test_validateCephInterfacesForSubnetScoped() {
+	cfg := initConfig{
+		autoSetup: true,
+		systems: map[string]InitSystem{
+			"ceph1": {ServerInfo: multicast.ServerInfo{Name: "ceph1", Services: map[types.ServiceType]string{types.MicroCeph: "20.2.1"}}},
+			"comp1": {ServerInfo: multicast.ServerInfo{Name: "comp1", Services: map[types.ServiceType]string{types.LXD: "6.10"}}},
+		},
+	}
+
+	lxdSvc := &service.LXDService{}
+	available := map[string]map[string]service.DedicatedInterface{
+		"ceph1": {
+			"lo": {Network: api.Network{Name: "lo"}, Addresses: []string{"fd2b:5d1a:7c93:300::11/128"}},
+		},
+		"comp1": {
+			"eth0": {Network: api.Network{Name: "eth0"}, Addresses: []string{"fd2b:5d1a:7c93::12/64"}},
+		},
+	}
+
+	// Non-MicroCeph member without a ceph-internal IP does not fail scoped validation.
+	validated, err := cfg.validateCephInterfacesForSubnet(lxdSvc, available, cfg.cephSystems(), "fd2b:5d1a:7c93:300::/64")
+	s.NoError(err)
+	s.Len(validated, 1)
+	s.Contains(validated, "ceph1")
+
+	// Missing IP on a targeted MicroCeph member still fails.
+	_, err = cfg.validateCephInterfacesForSubnet(lxdSvc, available, map[string]bool{"ceph1": true, "comp1": true}, "fd2b:5d1a:7c93:300::/64")
+	s.Error(err)
+	s.ErrorContains(err, `"comp1"`)
+}
+
+func (s *preseedSuite) Test_getTargetCephNetworksWithoutMicroCeph() {
+	sh := &service.Handler{
+		Services: map[types.ServiceType]service.Service{},
+	}
+
+	_, _, err := getTargetCephNetworks(sh, nil)
+	s.EqualError(err, "Cannot get MicroCeph service")
+}
+
+func (s *preseedSuite) Test_askCephNetworkIgnoresNonCephPeer() {
+	_, lookupSubnet, err := net.ParseCIDR("fd2b:5d1a:7c93::/64")
+	s.NoError(err)
+
+	cfg := initConfig{
+		autoSetup:    true,
+		lookupSubnet: lookupSubnet,
+		systems: map[string]InitSystem{
+			"ceph1": {ServerInfo: multicast.ServerInfo{Name: "ceph1", Services: map[types.ServiceType]string{types.MicroCeph: "20.2.1"}}},
+			"ceph2": {ServerInfo: multicast.ServerInfo{Name: "ceph2", Services: map[types.ServiceType]string{types.MicroCeph: "20.2.1"}}},
+			"comp1": {ServerInfo: multicast.ServerInfo{Name: "comp1", Services: map[types.ServiceType]string{types.LXD: "6.10"}}},
+		},
+		state: map[string]service.SystemInformation{
+			"ceph1": {
+				ClusterName: "ceph1",
+				AvailableCephInterfaces: map[string]service.DedicatedInterface{
+					"lo": {Network: api.Network{Name: "lo"}, Addresses: []string{"fd2b:5d1a:7c93:300::11/128"}},
+				},
+			},
+			"ceph2": {
+				ClusterName: "ceph2",
+				CephConfig:  map[string]string{"cluster_network": "fd2b:5d1a:7c93:300::/64"},
+				AvailableCephInterfaces: map[string]service.DedicatedInterface{
+					"lo": {Network: api.Network{Name: "lo"}, Addresses: []string{"fd2b:5d1a:7c93:300::12/128"}},
+				},
+			},
+			"comp1": {
+				ClusterName:             "comp1",
+				AvailableCephInterfaces: map[string]service.DedicatedInterface{},
+			},
+		},
+	}
+
+	sh := &service.Handler{
+		Name: "ceph1",
+		Services: map[types.ServiceType]service.Service{
+			types.LXD: &service.LXDService{},
+		},
+	}
+
+	// Non-MicroCeph peer with no Ceph interfaces does not fail or skip validation for existing Ceph network.
+	s.NoError(cfg.askCephNetwork(sh))
+
+	// A MicroCeph peer missing the Ceph subnet must still fail validation.
+	ceph2State := cfg.state["ceph2"]
+	ceph2State.AvailableCephInterfaces = map[string]service.DedicatedInterface{
+		"eth0": {Network: api.Network{Name: "eth0"}, Addresses: []string{"fd2b:5d1a:7c93::12/64"}},
+	}
+
+	cfg.state["ceph2"] = ceph2State
+
+	err = cfg.askCephNetwork(sh)
+	s.Error(err)
+	s.ErrorContains(err, `"ceph2"`)
 }

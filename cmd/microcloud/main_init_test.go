@@ -242,10 +242,11 @@ func TestValidateSystemsMultiSystem(t *testing.T) {
 type joinTracker struct {
 	t *testing.T
 
-	mu     sync.Mutex
-	tokens map[string]string // Token to the peer it was issued for.
-	issued map[string]int    // Peer to the number of tokens issued for it.
-	joined map[string]bool
+	mu             sync.Mutex
+	tokens         map[string]string // Token to the peer it was issued for.
+	issued         map[string]int    // Peer to the number of tokens issued for it.
+	joined         map[string]bool
+	serviceMembers map[types.ServiceType]map[string]bool
 }
 
 // issue records a token for the peer and returns it.
@@ -264,13 +265,13 @@ func (j *joinTracker) issue(serviceType types.ServiceType, peer string) string {
 	return token
 }
 
-// members returns the local system and the peers that have joined.
-func (j *joinTracker) members() map[string]string {
+// members returns the local system and the peers that have joined the given service.
+func (j *joinTracker) members(serviceType types.ServiceType) map[string]string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
 	members := map[string]string{"local": "10.0.0.1"}
-	for peer := range j.joined {
+	for peer := range j.serviceMembers[serviceType] {
 		members[peer] = peer
 	}
 
@@ -331,6 +332,17 @@ func (j *joinTracker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	j.joined[peer] = true
+	if j.serviceMembers == nil {
+		j.serviceMembers = map[types.ServiceType]map[string]bool{}
+	}
+
+	for _, token := range cfg.Tokens {
+		if j.serviceMembers[token.Service] == nil {
+			j.serviceMembers[token.Service] = map[string]bool{}
+		}
+
+		j.serviceMembers[token.Service][peer] = true
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(lxdAPI.Response{Type: lxdAPI.SyncResponse, Status: "Success", StatusCode: http.StatusOK, Metadata: json.RawMessage("null")})
@@ -357,7 +369,7 @@ func (s *tokenTestService) DeleteToken(ctx context.Context, tokenName string, ad
 }
 
 func (s *tokenTestService) ClusterMembers(ctx context.Context) (map[string]string, error) {
-	return s.tracker.members(), nil
+	return s.tracker.members(s.serviceType), nil
 }
 
 func TestAddPeersIssuesTokensBeforeEachJoin(t *testing.T) {
@@ -424,5 +436,87 @@ func TestAddPeersIssuesTokensBeforeEachJoin(t *testing.T) {
 
 	if tracker.joined["local"] || tracker.issued["local"] != 0 {
 		t.Errorf("Local system should not join or receive tokens")
+	}
+}
+
+func TestAddPeersSkipsMicroCephForNonCephPeer(t *testing.T) {
+	serviceTypes := []types.ServiceType{types.LXD, types.MicroCeph, types.MicroOVN}
+	tracker := &joinTracker{t: t, tokens: map[string]string{}, issued: map[string]int{}, joined: map[string]bool{}}
+
+	stateDir := t.TempDir()
+	clusterCert, err := shared.KeyPairAndCA(stateDir, string(microTypes.ClusterCertificateName), shared.CertServer, shared.CertOptions{})
+	if err != nil {
+		t.Fatalf("Failed to generate cluster certificate: %v", err)
+	}
+
+	server := httptest.NewUnstartedServer(tracker)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{clusterCert.KeyPair()}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	cloud, err := service.NewCloudService("local", "10.0.0.1", stateDir)
+	if err != nil {
+		t.Fatalf("Failed to create MicroCloud service: %v", err)
+	}
+
+	handler := &service.Handler{Name: "local", Services: map[types.ServiceType]service.Service{types.MicroCloud: cloud}}
+	for _, serviceType := range serviceTypes {
+		handler.Services[serviceType] = &tokenTestService{serviceType: serviceType, tracker: tracker}
+	}
+
+	localServices := map[types.ServiceType]map[string]string{types.MicroCloud: {"local": "10.0.0.1"}}
+	for _, serviceType := range serviceTypes {
+		localServices[serviceType] = map[string]string{"local": "10.0.0.1"}
+	}
+
+	address := server.Listener.Addr().String()
+	localServices[types.MicroCloud]["ceph-peer"] = address
+	localServices[types.MicroCloud]["compute-peer"] = address
+
+	cfg := initConfig{
+		systems: map[string]InitSystem{
+			"local": {ServerInfo: multicast.ServerInfo{Name: "local", Address: "10.0.0.1"}},
+			"ceph-peer": {ServerInfo: multicast.ServerInfo{
+				Name:    "ceph-peer",
+				Address: address,
+				Services: map[types.ServiceType]string{
+					types.MicroCloud: "3.4.0",
+					types.LXD:        "6.10",
+					types.MicroCeph:  "20.2.1",
+					types.MicroOVN:   "26.03",
+				},
+			}},
+			"compute-peer": {ServerInfo: multicast.ServerInfo{
+				Name:    "compute-peer",
+				Address: address,
+				Services: map[types.ServiceType]string{
+					types.MicroCloud: "3.4.0",
+					types.LXD:        "6.10",
+					types.MicroOVN:   "26.03",
+				},
+			}},
+		},
+		state: map[string]service.SystemInformation{"local": {ExistingServices: localServices}},
+	}
+
+	_, err = cfg.addPeers(handler)
+	if err != nil {
+		t.Fatalf("Failed to add peers: %v", err)
+	}
+
+	if tracker.issued["ceph-peer"] != 3 {
+		t.Errorf("Issued %d tokens for ceph-peer, expected 3", tracker.issued["ceph-peer"])
+	}
+
+	if tracker.issued["compute-peer"] != 2 {
+		t.Errorf("Issued %d tokens for compute-peer, expected 2 (LXD and MicroOVN only)", tracker.issued["compute-peer"])
+	}
+
+	if !tracker.serviceMembers[types.MicroCeph]["ceph-peer"] {
+		t.Errorf("Expected ceph-peer to join MicroCeph")
+	}
+
+	if tracker.serviceMembers[types.MicroCeph]["compute-peer"] {
+		t.Errorf("Expected compute-peer not to join MicroCeph")
 	}
 }

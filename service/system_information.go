@@ -230,12 +230,16 @@ func (sh *Handler) CollectSystemInformation(ctx context.Context, connectInfo mul
 
 // GetExistingClusters checks against the services reachable by the specified ServerInfo,
 // and returns a map of cluster members for each service supported by the Handler.
-// If a service is not clustered, its map will be nil.
+// If a service is not clustered or is absent on the remote peer, its map will be nil.
 func (sh *Handler) GetExistingClusters(ctx context.Context, connectInfo multicast.ServerInfo) (map[types.ServiceType]map[string]string, error) {
 	localSystem := sh.Name == connectInfo.Name
 	var err error
 	existingServices := map[types.ServiceType]map[string]string{}
 	for service := range sh.Services {
+		if !localSystem && len(connectInfo.Services) > 0 && connectInfo.Services[service] == "" {
+			continue
+		}
+
 		var existingCluster map[string]string
 		if localSystem {
 			existingCluster, err = sh.Services[service].ClusterMembers(ctx)
@@ -243,7 +247,16 @@ func (sh *Handler) GetExistingClusters(ctx context.Context, connectInfo multicas
 			existingCluster, err = sh.Services[service].RemoteClusterMembers(ctx, connectInfo.Certificate, connectInfo.Address)
 		}
 
-		if err != nil && !api.StatusErrorCheck(err, http.StatusServiceUnavailable) {
+		if err != nil {
+			if api.StatusErrorCheck(err, http.StatusServiceUnavailable) {
+				continue
+			}
+
+			isOptional := service == types.MicroCeph || service == types.MicroOVN
+			if isOptional && api.StatusErrorCheck(err, http.StatusNotFound) {
+				continue
+			}
+
 			return nil, fmt.Errorf("Failed to reach %s on system %q: %w", service, connectInfo.Name, err)
 		}
 

@@ -482,4 +482,183 @@ EOF
     validate_system_microceph ${m} 1 disk2
     validate_system_microovn ${m}
   done
+
+  # Grow a MicroCeph cluster with a member that has no MicroCeph and no Ceph internal subnet.
+  reset_systems 4 2 2
+
+  ceph_cluster_subnet_prefix="10.2.123"
+  ceph_cluster_subnet_iface="enp7s0"
+
+  # Only Ceph-hosting members micro01..micro03 get the dedicated Ceph internal subnet.
+  for n in $(seq 2 4); do
+    cluster_ip="${ceph_cluster_subnet_prefix}.${n}/24"
+    lxc exec "micro0$((n-1))" -- ip addr add "${cluster_ip}" dev "${ceph_cluster_subnet_iface}"
+  done
+
+  preseed="$(cat << EOF
+lookup_subnet: ${lookup_gateway}
+initiator: micro01
+session_passphrase: foo
+systems:
+- name: micro01
+  ovn_uplink_interface: enp6s0
+  storage:
+    local:
+      path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk1
+      wipe: true
+    ceph:
+      - path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk2
+        wipe: true
+- name: micro02
+  ovn_uplink_interface: enp6s0
+  storage:
+    local:
+      path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk1
+      wipe: true
+    ceph:
+      - path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk2
+        wipe: true
+- name: micro03
+  ovn_uplink_interface: enp6s0
+  storage:
+    local:
+      path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk1
+      wipe: true
+    ceph:
+      - path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk2
+        wipe: true
+ovn:
+  ipv4_gateway: 10.1.123.1/24
+  ipv4_range: 10.1.123.100-10.1.123.254
+  ipv6_gateway: fd42:1:1234:1234::1/64
+  dns_servers: 10.1.123.1,8.8.8.8,fd42:1:1234:1234::1
+ceph:
+  internal_network: ${ceph_cluster_subnet_prefix}.0/24
+  cephfs: true
+EOF
+  )"
+
+  lxc exec micro02 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "$preseed" &
+  lxc exec micro03 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "$preseed" &
+  lxc exec micro01 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "$preseed"
+  wait
+
+  lxc exec micro01 -- tail -1 out | grep "MicroCloud is ready" -q
+  lxc exec micro02 -- tail -2 out | head -1 | grep "Successfully joined the MicroCloud cluster and closing the session" -q
+  lxc exec micro03 -- tail -2 out | head -1 | grep "Successfully joined the MicroCloud cluster and closing the session" -q
+
+  # Prepare micro04 without MicroCeph, acting as an LXD Ceph client via /etc/ceph.
+  lxc exec micro04 -- snap remove --purge microceph
+  lxc exec micro04 -- snap restart microcloud
+  sleep 1
+
+  ceph_conf="$(lxc exec micro01 -- grep -vE '^(run dir|bluestore_)' /var/snap/microceph/current/conf/ceph.conf)"
+  ceph_keyring="$(lxc exec micro01 -- cat /var/snap/microceph/current/conf/ceph.client.admin.keyring)"
+  lxc exec micro04 -- mkdir -p -m 0755 /etc/ceph
+  lxc exec micro04 -- sh -c 'cat > /etc/ceph/ceph.conf && chmod 0644 /etc/ceph/ceph.conf' <<< "${ceph_conf}"
+  lxc exec micro04 -- sh -c 'cat > /etc/ceph/ceph.client.admin.keyring && chmod 0600 /etc/ceph/ceph.client.admin.keyring' <<< "${ceph_keyring}"
+
+  # Declaring Ceph disks on a non-MicroCeph joiner must fail.
+  bad_grow_preseed="$(cat << EOF
+lookup_subnet: ${lookup_gateway}
+initiator: micro01
+session_passphrase: foo
+systems:
+- name: micro04
+  ovn_uplink_interface: enp6s0
+  storage:
+    local:
+      path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk1
+      wipe: true
+    ceph:
+      - path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk2
+        wipe: true
+EOF
+  )"
+
+  lxc exec micro04 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "${bad_grow_preseed}" &
+  if lxc exec micro01 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed 2>err > out' <<< "${bad_grow_preseed}"; then
+    echo "ERROR: Expected preseed with Ceph disks on non-MicroCeph peer to fail"
+    exit 1
+  fi
+
+  lxc exec micro01 -- grep -q 'Cannot configure Ceph disks on "micro04": MicroCeph is not installed' err
+
+  child_processes="$(jobs -pr)"
+  if [ -n "${child_processes}" ]; then
+    for p in ${child_processes}; do
+      kill -9 "${p}" || true
+      wait "${p}" 2>/dev/null || true
+    done
+  fi
+
+  # Clear micro04's abandoned joining session from the rejected preseed above.
+  lxc exec micro04 -- snap restart microcloud
+  lxc exec micro04 --env TEST_CONSOLE=0 -- microcloud waitready --timeout 60
+
+  # Growing micro04 without Ceph disks or a Ceph internal subnet succeeds.
+  grow_preseed="$(cat << EOF
+lookup_subnet: ${lookup_gateway}
+initiator: micro01
+session_passphrase: foo
+systems:
+- name: micro04
+  ovn_uplink_interface: enp6s0
+  storage:
+    local:
+      path: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_disk1
+      wipe: true
+EOF
+  )"
+
+  lxc exec micro04 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "${grow_preseed}" &
+  lxc exec micro01 --env TEST_CONSOLE=0 -- sh -c 'microcloud preseed > out' <<< "${grow_preseed}"
+  wait
+
+  lxc exec micro01 -- tail -1 out | grep "MicroCloud is ready" -q
+  lxc exec micro04 -- tail -2 out | head -1 | grep "Successfully joined the MicroCloud cluster and closing the session" -q
+
+  # Wait for member roles to refresh from the next heartbeat before status/removal checks.
+  for _ in $(seq 1 40) ; do
+    if lxc exec micro01 --env "TEST_CONSOLE=0" -- microcloud cluster list | grep -q PENDING ; then
+      sleep 1
+    else
+      break
+    fi
+  done
+
+  lxc exec micro01 -- lxc cluster list --format json | jq -e 'length == 4'
+  lxc exec micro01 -- microcloud cluster list --format json | jq -e 'length == 4'
+  lxc exec micro01 -- microceph cluster list --format json | jq -e 'length == 3 and (map(.name) | index("micro04") == null)'
+  lxc exec micro04 -- lxc query '/1.0/storage-pools/remote?target=micro04' | jq -e '.status == "Created"'
+  lxc exec micro04 -- lxc query '/1.0/storage-pools/remote-fs?target=micro04' | jq -e '.status == "Created"'
+  lxc exec micro04 -- lxc storage volume create remote non-ceph-vol size=16MiB
+  lxc exec micro04 -- lxc storage volume delete remote non-ceph-vol
+
+  # Status must not report micro04 as an error from either a Ceph or non-Ceph member.
+  for m in micro01 micro04; do
+    status_out="$(lxc exec "${m}" --env "TEST_CONSOLE=0" -- microcloud status)"
+    if grep -q "MicroCloud members not found in MicroCeph" <<< "${status_out}"; then
+      echo "ERROR: Unexpected MicroCeph orphan error on ${m}:"
+      echo "${status_out}"
+      exit 1
+    fi
+  done
+
+  # Removing a Ceph-hosting member from the non-MicroCeph member proxies MicroCeph removal.
+  # Force is required because micro03 hosts an OSD, local default volumes, and shrinks MicroCeph below 3 members.
+  lxc exec micro04 --env "TEST_CONSOLE=0" -- microcloud remove micro03 --force
+  lxc exec micro01 -- lxc cluster list --format json | jq -e 'length == 3 and (map(.server_name) | index("micro03") == null)'
+  lxc exec micro01 -- microcloud cluster list --format json | jq -e 'length == 3 and (map(.name) | index("micro03") == null)'
+  lxc exec micro01 -- microceph cluster list --format json | jq -e 'length == 2 and (map(.name) | index("micro03") == null)'
+
+  # Removing the non-MicroCeph member cleanly (without --force) from a Ceph-hosting member succeeds once its default local volumes are removed.
+  lxc exec micro01 -- lxc config unset storage.images_volume --target micro04
+  lxc exec micro01 -- lxc config unset storage.backups_volume --target micro04
+  lxc exec micro01 -- lxc storage volume delete local images --target micro04
+  lxc exec micro01 -- lxc storage volume delete local backups --target micro04
+  lxc exec micro01 --env "TEST_CONSOLE=0" -- microcloud remove micro04
+  lxc exec micro01 -- lxc cluster list --format json | jq -e 'length == 2 and (map(.server_name) | index("micro04") == null)'
+  lxc exec micro01 -- microcloud cluster list --format json | jq -e 'length == 2 and (map(.name) | index("micro04") == null)'
+  lxc exec micro01 -- microceph cluster list --format json | jq -e 'length == 2'
 }

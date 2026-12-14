@@ -195,13 +195,17 @@ func (c *cmdStatus) run(cmd *cobra.Command, args []string) error {
 		statusByName[s.Name] = s
 	}
 
-	// Format and colorize cells of the table.
+	// Format and colorize cells of the table using a merged cluster view so status run
+	// on a non-MicroCeph member still reflects MicroCeph member states from peers.
+	referenceStatus := localStatus
+	referenceStatus.Clusters = mergedServiceClusters(cfg.name, statuses)
+
 	rows := make([][]string, 0, len(statuses))
 	for _, s := range statuses {
-		rows = append(rows, formatStatusRow(localStatus, s))
+		rows = append(rows, formatStatusRow(referenceStatus, s))
 	}
 
-	for _, member := range localStatus.Clusters[types.MicroCloud] {
+	for _, member := range referenceStatus.Clusters[types.MicroCloud] {
 		_, ok := statusByName[member.Name]
 		if ok {
 			continue
@@ -210,10 +214,10 @@ func (c *cmdStatus) run(cmd *cobra.Command, args []string) error {
 		status := types.Status{
 			Name:     member.Name,
 			Address:  member.Address.Addr().String(),
-			Clusters: localStatus.Clusters,
+			Clusters: referenceStatus.Clusters,
 		}
 
-		rows = append(rows, formatStatusRow(localStatus, status))
+		rows = append(rows, formatStatusRow(referenceStatus, status))
 	}
 
 	// Sort the rows by the Name column.
@@ -225,6 +229,28 @@ func (c *cmdStatus) run(cmd *cobra.Command, args []string) error {
 	fmt.Println(tui.NewTable(headers, rows))
 
 	return nil
+}
+
+// mergedServiceClusters returns the cluster view for each service, preferring the local member's
+// view when it runs the service and falling back to a peer's view otherwise.
+func mergedServiceClusters(localName string, statuses []types.Status) map[types.ServiceType][]microTypes.ClusterMember {
+	allServices := []types.ServiceType{types.LXD, types.MicroCeph, types.MicroOVN, types.MicroCloud}
+	serviceClusters := make(map[types.ServiceType][]microTypes.ClusterMember, len(allServices))
+
+	for _, s := range statuses {
+		for _, svc := range allServices {
+			members, ok := s.Clusters[svc]
+			if !ok || len(members) == 0 {
+				continue
+			}
+
+			if s.Name == localName || len(serviceClusters[svc]) == 0 {
+				serviceClusters[svc] = members
+			}
+		}
+	}
+
+	return serviceClusters
 }
 
 // compileWarnings returns a set of warnings based on the given set of statuses. The name supplied should be the local cluster name.
@@ -248,30 +274,20 @@ func compileWarnings(name string, statuses []types.Status) Warnings {
 	clusterSize := 0
 	osdCount := 0
 
-	for _, s := range statuses {
-		if s.Name == name {
-			clusterSize = len(s.Clusters[types.MicroCloud])
-			for service, clusterMembers := range s.Clusters {
-				for _, member := range clusterMembers {
-					if member.Status == microTypes.MemberNeedsUpgrade || member.Status == microTypes.MemberUpgrading {
-						upgradingServices[service] = true
-					} else if member.Status != microTypes.MemberOnline {
-						if offlineSystems[member.Name] == nil {
-							offlineSystems[member.Name] = []string{}
-						}
+	// Track which members returned status and which have MicroCeph installed.
+	reportedSystems := make(map[string]bool, len(statuses))
+	cephInstalled := make(map[string]bool, len(statuses))
+	serviceClusters := mergedServiceClusters(name, statuses)
 
-						offlineSystems[member.Name] = append(offlineSystems[member.Name], string(service))
-					}
-				}
-			}
+	allServices := []types.ServiceType{types.LXD, types.MicroCeph, types.MicroOVN, types.MicroCloud}
+	for _, s := range statuses {
+		reportedSystems[s.Name] = true
+		_, hasCeph := s.Clusters[types.MicroCeph]
+		if hasCeph {
+			cephInstalled[s.Name] = true
 		}
 
 		osdCount = osdCount + len(s.OSDs)
-		allServices := []types.ServiceType{types.LXD, types.MicroCeph, types.MicroOVN, types.MicroCloud}
-		cloudMembers := make(map[string]bool, len(s.Clusters[types.MicroCloud]))
-		for _, member := range s.Clusters[types.MicroCloud] {
-			cloudMembers[member.Name] = true
-		}
 
 		for _, service := range allServices {
 			members, ok := s.Clusters[service]
@@ -282,42 +298,69 @@ func compileWarnings(name string, statuses []types.Status) Warnings {
 
 				uninstalledServices[service] = append(uninstalledServices[service], s.Name)
 			}
+		}
+	}
 
-			if service == types.MicroCloud || s.Name != name {
-				continue
-			}
+	clusterSize = len(serviceClusters[types.MicroCloud])
+	cloudMembers := make(map[string]bool, clusterSize)
+	for _, member := range serviceClusters[types.MicroCloud] {
+		cloudMembers[member.Name] = true
+	}
 
-			for _, member := range s.Clusters[service] {
-				if !cloudMembers[member.Name] {
-					if unmanagedSystems[service] == nil {
-						unmanagedSystems[service] = map[string]bool{}
-					}
-
-					unmanagedSystems[service][member.Name] = true
-				}
-			}
-
-			if len(s.Clusters[service]) > 0 {
-				clusterMap := make(map[string]bool, len(s.Clusters[service]))
-				for _, member := range s.Clusters[service] {
-					clusterMap[member.Name] = true
+	for service, clusterMembers := range serviceClusters {
+		for _, member := range clusterMembers {
+			if member.Status == microTypes.MemberNeedsUpgrade || member.Status == microTypes.MemberUpgrading {
+				upgradingServices[service] = true
+			} else if member.Status != microTypes.MemberOnline {
+				if offlineSystems[member.Name] == nil {
+					offlineSystems[member.Name] = []string{}
 				}
 
-				for name := range cloudMembers {
-					if !clusterMap[name] {
-						if orphanedSystems[service] == nil {
-							orphanedSystems[service] = map[string]bool{}
-						}
-
-						orphanedSystems[service][name] = true
-					}
-				}
+				offlineSystems[member.Name] = append(offlineSystems[member.Name], string(service))
 			}
 		}
 
-		if osdCount > 0 && len(s.Clusters[types.MicroCeph]) > 0 {
-			osdsConfigured = true
+		if service == types.MicroCloud {
+			continue
 		}
+
+		for _, member := range clusterMembers {
+			if !cloudMembers[member.Name] {
+				if unmanagedSystems[service] == nil {
+					unmanagedSystems[service] = map[string]bool{}
+				}
+
+				unmanagedSystems[service][member.Name] = true
+			}
+		}
+
+		if len(clusterMembers) > 0 {
+			clusterMap := make(map[string]bool, len(clusterMembers))
+			for _, member := range clusterMembers {
+				clusterMap[member.Name] = true
+			}
+
+			for memberName := range cloudMembers {
+				if clusterMap[memberName] {
+					continue
+				}
+
+				// Members that reported status without MicroCeph installed are intentionally non-MicroCeph members.
+				if service == types.MicroCeph && reportedSystems[memberName] && !cephInstalled[memberName] {
+					continue
+				}
+
+				if orphanedSystems[service] == nil {
+					orphanedSystems[service] = map[string]bool{}
+				}
+
+				orphanedSystems[service][memberName] = true
+			}
+		}
+	}
+
+	if osdCount > 0 && len(serviceClusters[types.MicroCeph]) > 0 {
+		osdsConfigured = true
 	}
 
 	// Format the actual warnings based on the collected data.

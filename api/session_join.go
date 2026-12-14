@@ -88,13 +88,17 @@ func sessionJoinPost(sh *service.Handler) func(state microTypes.State, r *http.R
 }
 
 // validateIntent validates the given join intent.
-// It checks whether or not the peer is missing any of our services and returns an error if one is missing.
-// Also compares each service's daemon version between the joiner and initiator.
+// It rejects a peer missing a required initiator service (MicroCeph is optional)
+// and compares each present service's daemon version between joiner and initiator.
 func validateIntent(ctx context.Context, sh *service.Handler, intent types.SessionJoinPost) error {
-	// Reject any peers that are missing our services.
+	// Reject peers missing any initiator service other than optional MicroCeph.
 	for _, service := range sh.Services {
 		intentVersion, ok := intent.Services[service.Type()]
 		if !ok {
+			if service.Type() == types.MicroCeph {
+				continue
+			}
+
 			return fmt.Errorf("Rejecting peer %q due to missing services (%s)", intent.Name, string(service.Type()))
 		}
 

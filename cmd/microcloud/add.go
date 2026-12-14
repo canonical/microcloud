@@ -216,7 +216,7 @@ func (c *cmdAdd) run(cmd *cobra.Command, args []string) error {
 			ServerInfo: multicast.ServerInfo{
 				Name:     name,
 				Address:  address,
-				Services: services,
+				Services: existingMemberServices(state.ExistingServices, services, name),
 			},
 		}
 
