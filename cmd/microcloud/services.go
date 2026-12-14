@@ -17,6 +17,7 @@ import (
 
 	"github.com/canonical/microcloud/microcloud/api"
 	"github.com/canonical/microcloud/microcloud/api/types"
+	cloudClient "github.com/canonical/microcloud/microcloud/client"
 	"github.com/canonical/microcloud/microcloud/cmd/tui"
 	"github.com/canonical/microcloud/microcloud/multicast"
 	"github.com/canonical/microcloud/microcloud/service"
@@ -281,6 +282,18 @@ func (c *cmdServiceAdd) run(cmd *cobra.Command, args []string) error {
 		services[s.Type()] = version
 	}
 
+	localCloudClient, err := s.Services[types.MicroCloud].(*service.CloudService).Client()
+	if err != nil {
+		return err
+	}
+
+	statuses, err := cloudClient.GetStatus(context.Background(), localCloudClient)
+	if err != nil {
+		return err
+	}
+
+	peerServices := serviceAddPeerServices(services, statuses)
+
 	state, err := s.CollectSystemInformation(context.Background(), multicast.ServerInfo{Name: cfg.name, Address: cfg.address, Services: services})
 	if err != nil {
 		return err
@@ -290,11 +303,19 @@ func (c *cmdServiceAdd) run(cmd *cobra.Command, args []string) error {
 	// Create an InitSystem map to carry through the interactive setup.
 	clusters := cfg.state[cfg.name].ExistingServices
 	for name, address := range clusters[types.MicroCloud] {
+		memberServices := services
+		if name != cfg.name {
+			detected, ok := peerServices[name]
+			if ok {
+				memberServices = detected
+			}
+		}
+
 		cfg.systems[name] = InitSystem{
 			ServerInfo: multicast.ServerInfo{
 				Name:     name,
 				Address:  address,
-				Services: services,
+				Services: memberServices,
 			},
 		}
 	}
@@ -312,23 +333,9 @@ func (c *cmdServiceAdd) run(cmd *cobra.Command, args []string) error {
 		cfg.state[system.ServerInfo.Name] = *state
 	}
 
-	askClusteredServices := map[types.ServiceType]string{}
-	serviceMap := map[types.ServiceType]bool{}
-	for _, state := range cfg.state {
-		localState := cfg.state[s.Name]
-		if len(state.ExistingServices[types.LXD]) != len(localState.ExistingServices[types.LXD]) || len(state.ExistingServices[types.LXD]) <= 0 {
-			return errors.New("Unable to add services. Some systems are not part of the LXD cluster")
-		}
-
-		if len(state.ExistingServices[types.MicroCeph]) <= 0 && !serviceMap[types.MicroCeph] {
-			askClusteredServices[types.MicroCeph] = services[types.MicroCeph]
-			serviceMap[types.MicroCeph] = true
-		}
-
-		if len(state.ExistingServices[types.MicroOVN]) <= 0 && !serviceMap[types.MicroOVN] {
-			askClusteredServices[types.MicroOVN] = services[types.MicroOVN]
-			serviceMap[types.MicroOVN] = true
-		}
+	askClusteredServices, err := pendingServicesToAdd(s.Name, services, cfg.systems, cfg.state)
+	if err != nil {
+		return err
 	}
 
 	if len(askClusteredServices) == 0 {
@@ -362,4 +369,58 @@ func (c *cmdServiceAdd) run(cmd *cobra.Command, args []string) error {
 
 	fmt.Println(tui.SuccessColor("MicroCloud is ready", true))
 	return nil
+}
+
+// serviceAddPeerServices derives each peer's installed services from cluster status responses.
+// A service is considered installed on a peer when its key is present in Status.Clusters.
+func serviceAddPeerServices(localServices map[types.ServiceType]string, statuses []types.Status) map[string]map[types.ServiceType]string {
+	peerServices := make(map[string]map[types.ServiceType]string, len(statuses))
+	for _, st := range statuses {
+		installed := make(map[types.ServiceType]string, len(localServices))
+		for svcType, version := range localServices {
+			_, ok := st.Clusters[svcType]
+			if ok {
+				installed[svcType] = version
+			}
+		}
+
+		peerServices[st.Name] = installed
+	}
+
+	return peerServices
+}
+
+// pendingServicesToAdd determines which optional services installed on the local node still need
+// to be configured on at least one member that has that service installed.
+func pendingServicesToAdd(
+	localName string,
+	localServices map[types.ServiceType]string,
+	systems map[string]InitSystem,
+	states map[string]service.SystemInformation,
+) (map[types.ServiceType]string, error) {
+	askClusteredServices := map[types.ServiceType]string{}
+	localState := states[localName]
+
+	for name, state := range states {
+		if len(state.ExistingServices[types.LXD]) != len(localState.ExistingServices[types.LXD]) || len(state.ExistingServices[types.LXD]) <= 0 {
+			return nil, errors.New("Unable to add services. Some systems are not part of the LXD cluster")
+		}
+
+		memberServices := systems[name].ServerInfo.Services
+		for _, optionalService := range []types.ServiceType{types.MicroCeph, types.MicroOVN} {
+			if localServices[optionalService] == "" {
+				continue
+			}
+
+			if len(memberServices) > 0 && memberServices[optionalService] == "" {
+				continue
+			}
+
+			if len(state.ExistingServices[optionalService]) <= 0 {
+				askClusteredServices[optionalService] = localServices[optionalService]
+			}
+		}
+	}
+
+	return askClusteredServices, nil
 }
