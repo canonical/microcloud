@@ -687,6 +687,11 @@ func (c *initConfig) askRemotePool(sh *service.Handler) error {
 		return nil
 	}
 
+	cephTargets := c.cephSystems()
+	if len(cephTargets) == 0 {
+		return nil
+	}
+
 	// Check if we need to join as the storage pools and networks might already be set up.
 	// Select the systems that don't have the corresponding storage pools, and only ask questions for those systems.
 	joinRemote := false
@@ -786,7 +791,7 @@ func (c *initConfig) askRemotePool(sh *service.Handler) error {
 				existingClusterDisksChecked = true
 			}
 
-			if askSystemsRemote[name] {
+			if askSystemsRemote[name] && cephTargets[name] {
 				availableDisks[name] = state.AvailableDisks
 				availableDiskCount += len(state.AvailableDisks)
 			}
@@ -1561,16 +1566,25 @@ func (c *initConfig) askNetwork(sh *service.Handler) error {
 }
 
 func (c *initConfig) askCephNetwork(sh *service.Handler) error {
+	cephTargets := c.cephSystems()
+	if len(cephTargets) == 0 {
+		return nil
+	}
+
 	availableCephNetworkInterfaces := map[string]map[string]service.DedicatedInterface{}
 	for name, state := range c.state {
+		if !cephTargets[name] {
+			continue
+		}
+
 		if len(state.AvailableCephInterfaces) == 0 {
 			tui.PrintWarning(fmt.Sprintf("No network interfaces found with IPs on %q to set up a dedicated Ceph network. Skipping Ceph network setup", name))
 			return nil
 		}
 
 		ifaces := make(map[string]service.DedicatedInterface, len(state.AvailableCephInterfaces))
-		for name, iface := range state.AvailableCephInterfaces {
-			ifaces[name] = iface
+		for ifaceName, iface := range state.AvailableCephInterfaces {
+			ifaces[ifaceName] = iface
 		}
 
 		availableCephNetworkInterfaces[name] = ifaces
@@ -1602,11 +1616,6 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 				publicCephNetwork = valueNet
 			}
 		}
-	}
-
-	cephTargets := c.cephSystems()
-	if len(cephTargets) == 0 {
-		return nil
 	}
 
 	lxd := sh.Services[types.LXD].(*service.LXDService)
@@ -1649,7 +1658,8 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 		}
 
 		// Update systems with their internal Ceph network representation.
-		for peer, system := range c.systems {
+		for peer := range cephTargets {
+			system := c.systems[peer]
 			peerCephValidatedInterfaces := internalCephNetworkValidatedInterfaces[peer]
 			if len(peerCephValidatedInterfaces) == 0 {
 				continue
@@ -1663,7 +1673,8 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 		// Ceph will automatically set the internal network to the public Ceph network if the internal network is not set, which is not what we want.
 		// Instead, we still want to keep the internal Ceph network to use the MicroCloud internal network as a default.
 		bootstrapSystem := c.systems[sh.Name]
-		for peer, system := range c.systems {
+		for peer := range cephTargets {
+			system := c.systems[peer]
 			system.MicroCephInternalNetwork = bootstrapSystem.MicroCephInternalNetwork
 			c.systems[peer] = system
 		}
@@ -1686,7 +1697,8 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 
 	if publicCephSubnet != microCloudInternalNetworkAddrCIDR {
 		// Update systems with their public Ceph network representation.
-		for peer, system := range c.systems {
+		for peer := range cephTargets {
+			system := c.systems[peer]
 			peerCephValidatedInterfaces := publicCephNetworkValidatedInterfaces[peer]
 			if len(peerCephValidatedInterfaces) == 0 {
 				continue
@@ -1697,7 +1709,8 @@ func (c *initConfig) askCephNetwork(sh *service.Handler) error {
 		}
 	} else {
 		bootstrapSystem := c.systems[sh.Name]
-		for peer, system := range c.systems {
+		for peer := range cephTargets {
+			system := c.systems[peer]
 			system.MicroCephPublicNetwork = bootstrapSystem.MicroCephInternalNetwork
 			c.systems[peer] = system
 		}

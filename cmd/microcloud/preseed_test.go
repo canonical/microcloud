@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"testing"
 
 	"github.com/canonical/lxd/shared/api"
@@ -542,4 +543,60 @@ func (s *preseedSuite) Test_getTargetCephNetworksWithoutMicroCeph() {
 
 	_, _, err := getTargetCephNetworks(sh, nil)
 	s.EqualError(err, "Cannot get MicroCeph service")
+}
+
+func (s *preseedSuite) Test_askCephNetworkIgnoresNonCephPeer() {
+	_, lookupSubnet, err := net.ParseCIDR("fd2b:5d1a:7c93::/64")
+	s.NoError(err)
+
+	cfg := initConfig{
+		autoSetup:    true,
+		lookupSubnet: lookupSubnet,
+		systems: map[string]InitSystem{
+			"ceph1": {ServerInfo: multicast.ServerInfo{Name: "ceph1", Services: map[types.ServiceType]string{types.MicroCeph: "20.2.1"}}},
+			"ceph2": {ServerInfo: multicast.ServerInfo{Name: "ceph2", Services: map[types.ServiceType]string{types.MicroCeph: "20.2.1"}}},
+			"comp1": {ServerInfo: multicast.ServerInfo{Name: "comp1", Services: map[types.ServiceType]string{types.LXD: "6.10"}}},
+		},
+		state: map[string]service.SystemInformation{
+			"ceph1": {
+				ClusterName: "ceph1",
+				AvailableCephInterfaces: map[string]service.DedicatedInterface{
+					"lo": {Network: api.Network{Name: "lo"}, Addresses: []string{"fd2b:5d1a:7c93:300::11/128"}},
+				},
+			},
+			"ceph2": {
+				ClusterName: "ceph2",
+				CephConfig:  map[string]string{"cluster_network": "fd2b:5d1a:7c93:300::/64"},
+				AvailableCephInterfaces: map[string]service.DedicatedInterface{
+					"lo": {Network: api.Network{Name: "lo"}, Addresses: []string{"fd2b:5d1a:7c93:300::12/128"}},
+				},
+			},
+			"comp1": {
+				ClusterName:             "comp1",
+				AvailableCephInterfaces: map[string]service.DedicatedInterface{},
+			},
+		},
+	}
+
+	sh := &service.Handler{
+		Name: "ceph1",
+		Services: map[types.ServiceType]service.Service{
+			types.LXD: &service.LXDService{},
+		},
+	}
+
+	// Non-MicroCeph peer with no Ceph interfaces does not fail or skip validation for existing Ceph network.
+	s.NoError(cfg.askCephNetwork(sh))
+
+	// A MicroCeph peer missing the Ceph subnet must still fail validation.
+	ceph2State := cfg.state["ceph2"]
+	ceph2State.AvailableCephInterfaces = map[string]service.DedicatedInterface{
+		"eth0": {Network: api.Network{Name: "eth0"}, Addresses: []string{"fd2b:5d1a:7c93::12/64"}},
+	}
+
+	cfg.state["ceph2"] = ceph2State
+
+	err = cfg.askCephNetwork(sh)
+	s.Error(err)
+	s.ErrorContains(err, `"ceph2"`)
 }
