@@ -139,3 +139,23 @@ REMOTE=mc E2E_TESTBED_FILE=testbed.yaml microcloud-e2e --ginkgo.v --ginkgo.junit
 ## JUnit report
 
 The example invocation above already includes `--ginkgo.junit-report=report.xml`, so a JUnit XML report will be generated upon completion (whether the tests pass or fail), consumable by most CI systems.
+
+## HTML report
+
+[`cmd/microcloud-e2e-report`](../../cmd/microcloud-e2e-report) converts the JUnit XML report into a
+single, self-contained static HTML page (CSS and favicon are embedded, so the file has no external
+network dependencies), summarizing results by feature area.
+
+`make build-microcloud-e2e` already builds and installs `microcloud-e2e-report` into
+`$(go env GOPATH)/bin` alongside `microcloud-e2e`. Run it against a JUnit XML report:
+
+```sh
+microcloud-e2e-report -in report.xml -out report.html
+```
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `-in` | *(none, required)* | Path to the JUnit XML report to parse |
+| `-out` | `report.html` | Path to write the generated HTML report to |
+
+Open `report.html` directly in a browser to view it; no server is required.
