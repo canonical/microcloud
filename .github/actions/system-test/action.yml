@@ -73,10 +73,10 @@ runs:
         # The path intput supports expansion.
         path: ~/go/bin
 
-    - name: Make microcloud-e2e executable
+    - name: Make e2e binaries executable
       if: ${{ matrix.suite == 'e2e' }}
       shell: bash
-      run: chmod +x ~/go/bin/microcloud-e2e
+      run: chmod +x ~/go/bin/microcloud-e2e ~/go/bin/microcloud-e2e-report
 
     - name: Make GOCOVERDIR
       shell: bash
@@ -219,11 +219,25 @@ runs:
         path: ${{ env.GOCOVERDIR }}
       if: env.GOCOVERDIR != '' && inputs.collect_coverage == 'true' && github.repository == 'canonical/microcloud'
 
+    - name: Render e2e HTML report
+      shell: bash
+      run: |
+        set -eux
+        ~/go/bin/microcloud-e2e-report -in test/e2e/report.xml -out test/e2e/report.html
+      if: always() && matrix.suite == 'e2e'
+
     - name: Upload e2e JUnit report
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: e2e-report-${{ env.TIMESTAMP }}
         path: test/e2e/report.xml
+      if: always() && matrix.suite == 'e2e'
+
+    - name: Upload e2e HTML report
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: e2e-report-html-${{ env.TIMESTAMP }}
+        path: test/e2e/report.html
       if: always() && matrix.suite == 'e2e'
 
     - name: Upload microcloud.e2e binary

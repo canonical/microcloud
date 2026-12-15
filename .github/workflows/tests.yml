@@ -148,6 +148,7 @@ jobs:
           name: microcloud-e2e
           path: |
             /home/runner/go/bin/microcloud-e2e
+            /home/runner/go/bin/microcloud-e2e-report
           retention-days: 1
 
       - name: Select runner
