@@ -86,3 +86,20 @@ func (c *Connection) GetClusterMembers() ([]string, error) {
 
 	return names, nil
 }
+
+// GetClusterMemberURLs returns the HTTPS URL (e.g. "https://10.0.0.1:8443") at which each member
+// of the MicroCloud cluster this connection is connected to can be reached directly, as reported
+// by its own clustering API.
+func (c *Connection) GetClusterMemberURLs() ([]string, error) {
+	members, err := c.server.GetClusterMembers()
+	if err != nil {
+		return nil, fmt.Errorf("Cannot list cluster members: %w", err)
+	}
+
+	urls := make([]string, 0, len(members))
+	for _, m := range members {
+		urls = append(urls, m.URL)
+	}
+
+	return urls, nil
+}
