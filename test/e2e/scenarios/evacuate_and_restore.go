@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/canonical/lxd/shared/api"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 
@@ -109,7 +110,7 @@ var _ = ginkgo.Describe("Evacuate, Reboot, and Restore", ginkgo.Label("risk-medi
 						// stopped if it raced with the member only just
 						// having come back online; nudge it to start on
 						// every poll.
-						g.Expect(lxd.EnsureInstanceRunning(conn, inst)).To(gomega.Succeed())
+						g.Expect(lxd.EnsureInstanceState(conn, inst, api.Running)).To(gomega.Succeed())
 
 						ipv4, err := lxd.GetInstanceIPv4(conn, inst)
 						g.Expect(err).NotTo(gomega.HaveOccurred())

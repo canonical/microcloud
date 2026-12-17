@@ -15,3 +15,15 @@ func isAlreadyExists(err error) bool {
 
 	return api.StatusErrorCheck(err, 409) || strings.Contains(strings.ToLower(err.Error()), "already exists")
 }
+
+// isProjectNotFound reports whether err looks like an LXD "project not found" error. Some LXD
+// endpoints (e.g. profile deletion) report a missing project as a generic 500 rather than a 404,
+// so this string-based check is needed in addition to api.StatusErrorCheck(err, 404) to keep
+// delete operations idempotent when the containing project has already been removed.
+func isProjectNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	return strings.Contains(strings.ToLower(err.Error()), "project not found")
+}
