@@ -11,6 +11,9 @@ const (
 	ProfileName = "e2e-testing"
 	// ProjectName is the name of the project created and used by the test suite.
 	ProjectName = "e2e-testing"
+	// SharedNetworkName is the name of the dedicated OVN network created inside ProjectName for
+	// ProfileName's own "eth0" device.
+	SharedNetworkName = "e2e-testing-network"
 )
 
 // Remote is the name of the LXD remote the suite targets. It must point at an already-deployed,
