@@ -378,6 +378,14 @@ func ProbeSSHReachability(conn *Connection, src, dst string) (output string, err
 // address that no longer belongs to any live instance (e.g. after a NIC was detached). It returns
 // an error if the probe could not be started or it exited non-zero.
 func ProbeAddressReachability(conn *Connection, src, dstAddr string) (output string, err error) {
+	return ProbePortReachability(conn, src, dstAddr, sshProbePort)
+}
+
+// ProbePortReachability is ProbeAddressReachability with an explicit destination port, for probing
+// a forward or load balancer's listen address on a port other than sshProbePort. The destination is
+// still expected to ultimately answer with an SSH banner (e.g. because the port is forwarded to an
+// instance's own SSH port), since the probe greps for it.
+func ProbePortReachability(conn *Connection, src, dstAddr string, port int) (output string, err error) {
 	// The connection attempt is bounded to probeTimeout: bash's /dev/tcp has no timeout of its
 	// own, and a genuinely unreachable destination (as opposed to one that actively refuses the
 	// connection) would otherwise block for the kernel's default TCP SYN-retry duration (commonly
@@ -390,16 +398,16 @@ func ProbeAddressReachability(conn *Connection, src, dstAddr string) (output str
 	const execTimeout = 10 * time.Second
 
 	command := []string{"timeout", strconv.Itoa(int(probeTimeout.Seconds())), "bash", "-c",
-		fmt.Sprintf("grep -qm1 ^SSH- < /dev/tcp/%s/%d", dstAddr, sshProbePort)}
+		fmt.Sprintf("grep -qm1 ^SSH- < /dev/tcp/%s/%d", dstAddr, port)}
 
 	stdout, stderr, rc, err := ExecInInstanceOn(conn.Server(), src, command, nil, execTimeout)
 	output = stdout + stderr
 	if err != nil {
-		return output, fmt.Errorf("Cannot probe from %q to %s:%d: %w", src, dstAddr, sshProbePort, err)
+		return output, fmt.Errorf("Cannot probe from %q to %s:%d: %w", src, dstAddr, port, err)
 	}
 
 	if rc != 0 {
-		return output, fmt.Errorf("Cannot probe from %q to %s:%d: exited with code %d", src, dstAddr, sshProbePort, rc)
+		return output, fmt.Errorf("Cannot probe from %q to %s:%d: exited with code %d", src, dstAddr, port, rc)
 	}
 
 	return output, nil
