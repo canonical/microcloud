@@ -39,3 +39,16 @@ func isForwardNotFound(err error) bool {
 
 	return api.StatusErrorCheck(err, 404) || strings.Contains(strings.ToLower(err.Error()), "network forward not found")
 }
+
+// isLoadBalancerNotFound reports whether err looks like an LXD "network load balancer not found"
+// error. A load balancer's delete operation reports this in its own failure message rather than as
+// an HTTP status once the request has been accepted as an async operation, so this string-based
+// check is needed in addition to api.StatusErrorCheck(err, 404) to keep DeleteNetworkLoadBalancer
+// idempotent.
+func isLoadBalancerNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	return api.StatusErrorCheck(err, 404) || strings.Contains(strings.ToLower(err.Error()), "network load balancer not found")
+}
