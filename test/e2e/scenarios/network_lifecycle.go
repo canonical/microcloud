@@ -3,7 +3,6 @@ package scenarios
 import (
 	"fmt"
 	"math/rand"
-	"net"
 	"time"
 
 	"github.com/canonical/lxd/shared/api"
@@ -12,26 +11,8 @@ import (
 
 	"github.com/canonical/microcloud/microcloud/test/e2e/framework"
 	"github.com/canonical/microcloud/microcloud/test/e2e/framework/lxd"
+	netcidr "github.com/canonical/microcloud/microcloud/test/e2e/framework/network"
 )
-
-// narrowDHCPRange returns a small, fixed-size IPv4 range (".200"-".210") inside cidr's subnet,
-// suitable for a network's ipv4.dhcp.ranges.
-func narrowDHCPRange(cidr string) (start, end string, err error) {
-	ip, ipNet, err := net.ParseCIDR(cidr)
-	if err != nil {
-		return "", "", fmt.Errorf("Cannot parse network address %q: %w", cidr, err)
-	}
-
-	ip4 := ip.To4()
-	if ip4 == nil {
-		return "", "", fmt.Errorf("Cannot use non-IPv4 network address %q", cidr)
-	}
-
-	base := ip4.Mask(ipNet.Mask)
-
-	return fmt.Sprintf("%d.%d.%d.200", base[0], base[1], base[2]),
-		fmt.Sprintf("%d.%d.%d.210", base[0], base[1], base[2]), nil
-}
 
 // allInterfacesDHCPConfig returns the instance Config needed for every NIC the instance ends up
 // with (whatever the profile itself provides, plus anything attached via AddInstanceNIC) to
@@ -40,21 +21,6 @@ func allInterfacesDHCPConfig() map[string]string {
 	return map[string]string{
 		"cloud-init.network-config": lxd.AllInterfacesDHCPNetworkConfig,
 	}
-}
-
-// addressInRange reports whether addr falls inside the inclusive IPv4 range [start, end], all
-// three in the same /24.
-func addressInRange(addr, start, end string) bool {
-	a, s, e := net.ParseIP(addr).To4(), net.ParseIP(start).To4(), net.ParseIP(end).To4()
-	if a == nil || s == nil || e == nil {
-		return false
-	}
-
-	if a[0] != s[0] || a[1] != s[1] || a[2] != s[2] {
-		return false
-	}
-
-	return a[3] >= s[3] && a[3] <= e[3]
 }
 
 // isIPv6Enabled reports whether network's effective config has IPv6 addressing enabled.
@@ -281,7 +247,7 @@ var _ = ginkgo.Describe("Network lifecycle", func() {
 				net2Info, err := lxd.GetNetwork(conn, net2)
 				gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-				start, end, err := narrowDHCPRange(net2Info.Config["ipv4.address"])
+				start, end, err := netcidr.NarrowDHCPv4Range(net2Info.Config["ipv4.address"])
 				gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 				updates := map[string]string{
@@ -312,7 +278,9 @@ var _ = ginkgo.Describe("Network lifecycle", func() {
 					instanceCIPv4 = ipv4
 				}).WithTimeout(lxd.DefaultEventuallyTimeout).WithPolling(lxd.DefaultRetryInterval).Should(gomega.Succeed())
 
-				gomega.Expect(addressInRange(instanceCIPv4, start, end)).To(gomega.BeTrue(),
+				inRange, err := netcidr.AddressInRange(instanceCIPv4, start, end)
+				gomega.Expect(err).NotTo(gomega.HaveOccurred())
+				gomega.Expect(inRange).To(gomega.BeTrue(),
 					"instance-c's address %q is not inside the narrowed range %s-%s", instanceCIPv4, start, end)
 
 				ginkgo.By("Deleting the new instance-c")
