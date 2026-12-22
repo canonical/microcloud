@@ -27,3 +27,15 @@ func isProjectNotFound(err error) bool {
 
 	return strings.Contains(strings.ToLower(err.Error()), "project not found")
 }
+
+// isForwardNotFound reports whether err looks like an LXD "network forward not found" error. A
+// forward's delete operation reports this in its own failure message rather than as an HTTP
+// status once the request has been accepted as an async operation, so this string-based check is
+// needed in addition to api.StatusErrorCheck(err, 404) to keep DeleteNetworkForward idempotent.
+func isForwardNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	return api.StatusErrorCheck(err, 404) || strings.Contains(strings.ToLower(err.Error()), "network forward not found")
+}
