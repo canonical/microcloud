@@ -18,10 +18,11 @@ func CreateProfile(conn *Connection, name string, put api.ProfilePut) error {
 }
 
 // DeleteProfile deletes the named profile on conn. It is safe to call unconditionally: a "not
-// found" error is not treated as a failure.
+// found" error, or a "project not found" error if the profile's project has already been
+// deleted, is not treated as a failure.
 func DeleteProfile(conn *Connection, name string) error {
 	err := conn.Server().DeleteProfile(name)
-	if err != nil && !api.StatusErrorCheck(err, 404) {
+	if err != nil && !api.StatusErrorCheck(err, 404) && !isProjectNotFound(err) {
 		return fmt.Errorf("Cannot delete profile %q: %w", name, err)
 	}
 
