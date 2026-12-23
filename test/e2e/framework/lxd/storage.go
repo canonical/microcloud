@@ -44,6 +44,20 @@ func GetStoragePools(conn *Connection) ([]api.StoragePool, error) {
 	return pools, nil
 }
 
+// GetStoragePoolResources returns the space/inode usage and capacity of pool, on conn. For a
+// cluster-wide pool (e.g. a Ceph "remote" pool), this reports the pool's shared capacity and does
+// not need to be scoped to any one member; a member-local pool (e.g. a ZFS "local" pool) would
+// need the caller to use conn.Server().UseTarget(member) itself before calling this. pool is just
+// a parameter here; the current callers in this suite only invoke this against the remote pool.
+func GetStoragePoolResources(conn *Connection, pool string) (*api.ResourcesStoragePool, error) {
+	resources, err := conn.Server().GetStoragePoolResources(pool)
+	if err != nil {
+		return nil, fmt.Errorf("Cannot get resources for storage pool %q: %w", pool, err)
+	}
+
+	return resources, nil
+}
+
 // RandomVolumeName returns a random custom volume name prefixed with prefix, safe to use
 // concurrently across specs.
 func RandomVolumeName(prefix string) string {
@@ -332,4 +346,31 @@ func ReadMarkerFile(conn *Connection, instance, path string) (string, error) {
 	}
 
 	return strings.TrimRight(stdout, "\n"), nil
+}
+
+// FillFile writes exactly sizeBytes of zeroed data to path inside instance, on conn, bounded by
+// timeout. Unlike setting a custom volume's own "size" config (which only reserves a quota on
+// thinly-provisioned backends such as Ceph RBD), this actually consumes that much real space on
+// the backing storage pool, since it writes genuine data through the guest's filesystem. sizeBytes
+// is rounded down to the nearest whole mebibyte.
+func FillFile(conn *Connection, instance, path string, sizeBytes int64, timeout time.Duration) error {
+	const mebibyte = 1024 * 1024
+
+	count := sizeBytes / mebibyte
+
+	// Writes bypass the page cache (oflag=direct): buffering gigabyte-scale writes in the page
+	// cache can otherwise exceed a memory-constrained instance's own cgroup memory limit faster
+	// than writeback can keep up, getting the write OOM-killed well before sizeBytes is reached.
+	command := []string{"dd", "if=/dev/zero", "of=" + path, "bs=1M", fmt.Sprintf("count=%d", count), "oflag=direct"}
+
+	stdout, stderr, rc, err := ExecInInstanceOn(conn.Server(), instance, command, nil, timeout)
+	if err != nil {
+		return fmt.Errorf("Cannot fill file %q in instance %q: %w", path, instance, err)
+	}
+
+	if rc != 0 {
+		return fmt.Errorf("Cannot fill file %q in instance %q: Command exited with code %d (output: %s)", path, instance, rc, stdout+stderr)
+	}
+
+	return nil
 }
