@@ -1,8 +1,12 @@
 package scenarios
 
 import (
+	"fmt"
+	"net"
+	"strings"
 	"time"
 
+	"github.com/canonical/lxd/shared"
 	"github.com/canonical/lxd/shared/api"
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
@@ -35,24 +39,66 @@ func getInternalForwardListenAddress(conn *lxd.Connection, network string) (stri
 	return netcidr.IPv4AddressAt(net.Config["ipv4.address"], forwardListenHostOctet)
 }
 
+// getExternalForwardListenAddress returns a free address inside the first CIDR subnet listed in
+// the uplink network's ipv4.routes, suitable as an external forward listen address reachable
+// outside the dedicated network's own subnet.
+func getExternalForwardListenAddress(conn *lxd.Connection, network string) (string, error) {
+	uplink, err := lxd.GetUplinkNetwork(conn)
+	if err != nil {
+		return "", err
+	}
+
+	routes := shared.SplitNTrimSpace(uplink.Config["ipv4.routes"], ",", -1, true)
+	if len(routes) == 0 {
+		return "", fmt.Errorf("Cannot find any ipv4.routes configured on uplink network %q", lxd.OVNUplink)
+	}
+
+	route := routes[0]
+
+	_, routeNet, err := net.ParseCIDR(route)
+	if err != nil {
+		return "", fmt.Errorf("Cannot parse uplink network %q's ipv4.routes entry %q: %w", lxd.OVNUplink, route, err)
+	}
+
+	var gateway string
+
+	gatewayIP, _, err := net.ParseCIDR(uplink.Config["ipv4.gateway"])
+	if err == nil && routeNet.Contains(gatewayIP) {
+		gateway = gatewayIP.String()
+	}
+
+	var ranges []string
+
+	for _, r := range shared.SplitNTrimSpace(uplink.Config["ipv4.ovn.ranges"], ",", -1, true) {
+		start, _, ok := strings.Cut(r, "-")
+		if !ok {
+			continue
+		}
+
+		if routeNet.Contains(net.ParseIP(start)) {
+			ranges = append(ranges, r)
+		}
+	}
+
+	return netcidr.FirstFreeIPv4(route, gateway, ranges)
+}
+
 var _ = ginkgo.DescribeTableSubtree("Network Forward",
 	func(kind string, getListenAddress func(conn *lxd.Connection, network string) (string, error)) {
 		var network, profileName, listenAddr string
 		var instanceA, instanceB string
 
 		ginkgo.BeforeAll(func() {
-			if kind == "external" {
-				ginkgo.Skip("External listen addresses require ipv4.routes/ipv6.routes on the " +
-					"uplink network (or restricted.networks.subnets on a project); not configured " +
-					"by a default MicroCloud deployment. TODO: implement getExternalForwardListenAddress " +
-					"and remove this skip once a testbed with such a range is available.")
-			}
-
 			caps, err := framework.GetNetworkCapabilities()
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
 			if !caps.OVN {
 				ginkgo.Skip("No OVN uplink network available on this deployment")
+			}
+
+			if kind == "external" && !caps.UplinkRoutes {
+				ginkgo.Skip("External listen addresses require ipv4.routes configured on the " +
+					"uplink network; not configured by a default MicroCloud deployment")
 			}
 
 			conn, err := framework.GetRemoteConnection()
@@ -267,5 +313,5 @@ var _ = ginkgo.DescribeTableSubtree("Network Forward",
 		})
 	},
 	ginkgo.Entry("internal", ginkgo.Label("risk-low", "builtin"), ginkgo.Ordered, "internal", getInternalForwardListenAddress),
-	ginkgo.Entry("external", ginkgo.Label("risk-low", "builtin"), ginkgo.Ordered, "external", nil),
+	ginkgo.Entry("external", ginkgo.Label("risk-low", "builtin"), ginkgo.Ordered, "external", getExternalForwardListenAddress),
 )
