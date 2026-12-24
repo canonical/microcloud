@@ -33,11 +33,28 @@ type Spec struct {
 	Fingerprint string
 	// Profile is the single profile to apply to the instance.
 	Profile string
+	// Config, if set, is passed as the instance's own config.
+	Config map[string]string
+	// Devices, if set, adds these devices to the instance at creation time, keyed by device name.
+	// An entry named "root" overrides the root disk device the profile provides.
+	Devices map[string]map[string]string
 }
+
+// AllInterfacesDHCPNetworkConfig is a cloud-init.network-config value that enables DHCPv4/DHCPv6
+// on every network interface the instance has at boot, rather than cloud-init's own default
+// fallback behavior.
+const AllInterfacesDHCPNetworkConfig = `version: 2
+ethernets:
+  alldhcp:
+    match:
+      name: "*"
+    dhcp4: true
+    dhcp6: true
+`
 
 // LaunchInstance creates and starts an instance from spec on conn.
 func LaunchInstance(conn *Connection, spec Spec) error {
-	op, err := conn.Server().UseTarget(spec.Target).CreateInstance(api.InstancesPost{
+	post := api.InstancesPost{
 		Name: spec.Name,
 		Type: spec.Type,
 		Source: api.InstanceSource{
@@ -46,9 +63,13 @@ func LaunchInstance(conn *Connection, spec Spec) error {
 		},
 		InstancePut: api.InstancePut{
 			Profiles: []string{spec.Profile},
+			Config:   spec.Config,
+			Devices:  spec.Devices,
 		},
 		Start: true,
-	})
+	}
+
+	op, err := conn.Server().UseTarget(spec.Target).CreateInstance(post)
 	if err != nil {
 		return fmt.Errorf("Cannot create instance %q on %q: %w", spec.Name, spec.Target, err)
 	}
@@ -211,34 +232,133 @@ func GetInstanceStatus(conn *Connection, name string) (string, error) {
 	return state.Status, nil
 }
 
-// EnsureInstanceRunning starts the instance on conn if it's currently stopped.
-func EnsureInstanceRunning(conn *Connection, name string) error {
+// EnsureInstanceState moves the instance on conn to the given status (api.Running or
+// api.Stopped) if it is not already in it.
+func EnsureInstanceState(conn *Connection, name string, status api.StatusCode) error {
+	var action string
+	switch status {
+	case api.Running:
+		action = "start"
+	case api.Stopped:
+		action = "stop"
+	default:
+		return fmt.Errorf("Unsupported instance state %q", status)
+	}
+
 	state, _, err := conn.Server().GetInstanceState(name)
 	if err != nil {
 		return fmt.Errorf("Cannot get state of instance %q: %w", name, err)
 	}
 
-	if state.Status == api.Running.String() {
+	if state.Status == status.String() {
 		return nil
 	}
 
-	op, err := conn.Server().UpdateInstanceState(name, api.InstanceStatePut{Action: "start"}, "")
+	op, err := conn.Server().UpdateInstanceState(name, api.InstanceStatePut{Action: action}, "")
 	if err != nil {
-		return fmt.Errorf("Cannot start instance %q: %w", name, err)
+		return fmt.Errorf("Cannot %s instance %q: %w", action, name, err)
 	}
 
 	err = op.Wait()
 	if err != nil {
-		return fmt.Errorf("Cannot start instance %q: %w", name, err)
+		return fmt.Errorf("Cannot %s instance %q: %w", action, name, err)
 	}
 
 	return nil
 }
 
+// CopyOptions configures the copy made by CopyInstance.
+type CopyOptions struct {
+	// Target is the cluster member to create the copy on ("" lets LXD choose).
+	Target string
+	// InstanceOnly excludes the instance's snapshots from the copy.
+	InstanceOnly bool
+	// Profiles, if set, replaces the profiles of the copy. Needed when copying into a project
+	// that does not have the source instance's profiles.
+	Profiles []string
+	// Devices, if set, replaces the device configuration of the copy.
+	Devices map[string]map[string]string
+}
+
+// CopyInstance copies instance on src to a new instance named newName on dst. src and dst may be
+// scoped to different projects of the same cluster.
+func CopyInstance(src, dst *Connection, instance, newName string, opts CopyOptions) error {
+	inst, _, err := src.Server().GetInstance(instance)
+	if err != nil {
+		return fmt.Errorf("Cannot get instance %q: %w", instance, err)
+	}
+
+	if opts.Profiles != nil {
+		inst.Profiles = opts.Profiles
+	}
+
+	if opts.Devices != nil {
+		inst.Devices = opts.Devices
+	}
+
+	s := dst.Server()
+	if opts.Target != "" {
+		s = s.UseTarget(opts.Target)
+	}
+
+	op, err := s.CopyInstance(src.Server(), *inst, &lxdclient.InstanceCopyArgs{
+		Name:         newName,
+		InstanceOnly: opts.InstanceOnly,
+		// Snapshots record their own profiles, which must also be replaced when the target
+		// project does not have the source's profiles.
+		OverrideSnapshotProfiles: opts.Profiles != nil,
+	})
+	if err != nil {
+		return fmt.Errorf("Cannot copy instance %q to %q in project %q: %w", instance, newName, dst.Project(), err)
+	}
+
+	err = op.Wait()
+	if err != nil {
+		return fmt.Errorf("Cannot copy instance %q to %q in project %q: %w", instance, newName, dst.Project(), err)
+	}
+
+	return nil
+}
+
+// SetInstanceConfig sets the config key to value on instance on conn.
+func SetInstanceConfig(conn *Connection, instance, key, value string) error {
+	inst, etag, err := conn.Server().GetInstance(instance)
+	if err != nil {
+		return fmt.Errorf("Cannot get instance %q: %w", instance, err)
+	}
+
+	if inst.Config == nil {
+		inst.Config = map[string]string{}
+	}
+
+	inst.Config[key] = value
+
+	op, err := conn.Server().UpdateInstance(instance, inst.Writable(), etag)
+	if err != nil {
+		return fmt.Errorf("Cannot set config %q on instance %q: %w", key, instance, err)
+	}
+
+	err = op.Wait()
+	if err != nil {
+		return fmt.Errorf("Cannot set config %q on instance %q: %w", key, instance, err)
+	}
+
+	return nil
+}
+
+// GetInstanceConfig returns the value of the config key on instance on conn, or "" if unset.
+func GetInstanceConfig(conn *Connection, instance, key string) (string, error) {
+	inst, _, err := conn.Server().GetInstance(instance)
+	if err != nil {
+		return "", fmt.Errorf("Cannot get instance %q: %w", instance, err)
+	}
+
+	return inst.Config[key], nil
+}
+
 // ProbeSSHReachability attempts, once, to open a TCP connection from inside src to dst's SSH port,
 // returning the combined stdout/stderr output. It returns an error if dst has no IPv4 address yet,
-// the probe could not be started, or it exited non-zero -- callers are expected to wrap this in
-// their own retry logic (e.g. Gomega's Eventually) while dst is still booting.
+// the probe could not be started, or it exited non-zero.
 func ProbeSSHReachability(conn *Connection, src, dst string) (output string, err error) {
 	dstIPv4, err := GetInstanceIPv4(conn, dst)
 	if err != nil {
@@ -249,6 +369,15 @@ func ProbeSSHReachability(conn *Connection, src, dst string) (output string, err
 		return "", fmt.Errorf("Instance %q has no IPv4 address yet", dst)
 	}
 
+	return ProbeAddressReachability(conn, src, dstIPv4)
+}
+
+// ProbeAddressReachability attempts, once, to open a TCP connection from inside src (an instance
+// name) to dstAddr's SSH port, returning the combined stdout/stderr output. dstAddr is a raw
+// address literal (IPv4 or IPv6) rather than an instance name, so this also works for probing an
+// address that no longer belongs to any live instance (e.g. after a NIC was detached). It returns
+// an error if the probe could not be started or it exited non-zero.
+func ProbeAddressReachability(conn *Connection, src, dstAddr string) (output string, err error) {
 	// The connection attempt is bounded to probeTimeout: bash's /dev/tcp has no timeout of its
 	// own, and a genuinely unreachable destination (as opposed to one that actively refuses the
 	// connection) would otherwise block for the kernel's default TCP SYN-retry duration (commonly
@@ -261,16 +390,16 @@ func ProbeSSHReachability(conn *Connection, src, dst string) (output string, err
 	const execTimeout = 10 * time.Second
 
 	command := []string{"timeout", strconv.Itoa(int(probeTimeout.Seconds())), "bash", "-c",
-		fmt.Sprintf("grep -qm1 ^SSH- < /dev/tcp/%s/%d", dstIPv4, sshProbePort)}
+		fmt.Sprintf("grep -qm1 ^SSH- < /dev/tcp/%s/%d", dstAddr, sshProbePort)}
 
 	stdout, stderr, rc, err := ExecInInstanceOn(conn.Server(), src, command, nil, execTimeout)
 	output = stdout + stderr
 	if err != nil {
-		return output, fmt.Errorf("Cannot probe from %q to %s:%d: %w", src, dstIPv4, sshProbePort, err)
+		return output, fmt.Errorf("Cannot probe from %q to %s:%d: %w", src, dstAddr, sshProbePort, err)
 	}
 
 	if rc != 0 {
-		return output, fmt.Errorf("Cannot probe from %q to %s:%d: exited with code %d", src, dstIPv4, sshProbePort, rc)
+		return output, fmt.Errorf("Cannot probe from %q to %s:%d: exited with code %d", src, dstAddr, sshProbePort, rc)
 	}
 
 	return output, nil
