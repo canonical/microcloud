@@ -10,6 +10,12 @@ import (
 type NetworkCapabilities struct {
 	// OVN reports whether an "UPLINK" physical network exists and is fully Created.
 	OVN bool
+
+	// UplinkRoutes reports whether the uplink network has ipv4.routes configured, making an
+	// address outside the uplink's own subnet available to child OVN network forwarders and
+	// load balancers. This is not configured by a default MicroCloud deployment and must be set
+	// up manually (e.g. "lxc network set UPLINK ipv4.routes=<cidr>") on a given test cluster.
+	UplinkRoutes bool
 }
 
 // networkCapabilities is the cached *NetworkCapabilities returned by GetNetworkCapabilities.
@@ -49,6 +55,7 @@ func discoverNetworkCapabilities(conn *lxd.Connection) (NetworkCapabilities, err
 
 	if err == nil {
 		caps.OVN = uplink.Type == "physical" && uplink.Status == api.NetworkStatusCreated
+		caps.UplinkRoutes = uplink.Config["ipv4.routes"] != ""
 	}
 
 	return caps, nil
