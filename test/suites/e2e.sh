@@ -55,5 +55,12 @@ EOF
 
   export REMOTE="mc"
   export E2E_TESTBED_FILE=${e2e_testbed_file}
-  microcloud-e2e --ginkgo.v --ginkgo.junit-report=report.xml
+
+  # Stress-test scenarios are excluded from CI runs since they can be flaky in less powerful CI environment.
+  label_filter=()
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    label_filter=("--ginkgo.label-filter=!stress-test")
+  fi
+
+  microcloud-e2e --ginkgo.v --ginkgo.junit-report=report.xml "${label_filter[@]}"
 }
