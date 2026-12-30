@@ -120,7 +120,7 @@ The {ref}`snap:how-to-guides-work-with-snaps-manage-updates` page in the Snap do
 ```{admonition} Users of the 1 track
 :class: important
 The `1` MicroCloud track reached {abbr}`EOL (End of Life)` at the end of April 2025.
-If you use this track, make sure to upgrade to the `2` LTS track, as no further updates will be released to the `1` track. Refer to the {ref}`howto-upgrade` guide below for more information. Specific command syntax is provided in {ref}`howto-upgrade-microcloud-full-example`.
+If you use this track, make sure to upgrade to the `2` LTS track, as no further updates will be released to the `1` track. Refer to the {ref}`howto-upgrade` guide below for the procedure, and to the {ref}`release matrix <ref-releases-matrix>` for the channels to use for your target version.
 ```
 
 Updating MicroCloud allows access to the latest set of features and fixes in the tracked channels for the various snaps. During an update, snaps are refreshed to the most up-to-date version for their tracked channel. This does not introduce breaking changes.
@@ -190,6 +190,8 @@ During an upgrade, the snaps channel will be switched to another track.
 This might introduce breaking changes for MicroCloud and its components and should be done with care.
 Refer to {ref}`howto-update` for regular non-breaking updates.
 
+To find the channels for your target versions, refer to the {ref}`matrix of supported and compatible versions <ref-releases-matrix>`. For production deployments, use the `stable` risk level for all snaps; refer to {ref}`ref-snaps-microcloud-risk` for more information.
+
 Before you update, ensure that all snaps are {ref}`synchronized using the cohort flag <howto-update-sync>`. The `--cohort` flag is only necessary if the snap is not `in-cohort`.
 
 (howto-upgrade-components)=
@@ -203,10 +205,12 @@ Make sure to consult the dedicated upgrade guides of each component before you p
 * {doc}`How to upgrade MicroOVN <microovn:how-to/major-upgrades>`
 * {ref}`How to upgrade LXD <lxd:cluster-manage>`
 
+The commands in this section use the channels for upgrading from MicroCloud 2 to 3 as an example. Replace them with the channels for your own target versions.
+
 To start the upgrade procedure, enter the following command on the first machine:
 
 ```bash
-sudo snap refresh microceph --channel=<new channel> [--cohort="+"]
+sudo snap refresh microceph --channel=tentacle/stable [--cohort="+"]
 ```
 
 If the command succeeds, run the same command on the next machine, and so on. Make sure to validate the health of the recently upgraded component before continuing with the next one.
@@ -214,7 +218,7 @@ If the command succeeds, run the same command on the next machine, and so on. Ma
 After successfully upgrading MicroCeph, continue with MicroOVN. Again, enter the following command on the first machine:
 
 ```bash
-sudo snap refresh microovn --channel=<new channel> [--cohort="+"]
+sudo snap refresh microovn --channel=26.03/stable [--cohort="+"]
 ```
 
 Run the same command on the remaining machines, one after another, unless an error is encountered.
@@ -224,58 +228,22 @@ Next, for LXD, we recommend running upgrades in parallel. When any cluster membe
 On all cluster members, run _in parallel_:
 
 ```bash
-sudo snap refresh lxd --channel=<new channel> [--cohort="+"]
+sudo snap refresh lxd --channel=6/stable [--cohort="+"]
 ```
 
 (howto-upgrade-microcloud)=
 ### Upgrade MicroCloud snap
 
 Last but not least, we can upgrade MicroCloud.
-As before, enter the following command on the first machine:
+As before, the channel shown is the example for upgrading from MicroCloud 2 to 3.
+Enter the following command on the first machine:
 
 ```bash
-sudo snap refresh microcloud --channel=<new channel> [--cohort="+"]
+sudo snap refresh microcloud --channel=3/stable [--cohort="+"]
 ```
 
 Continue running the command on the rest of the machines to finish the upgrade.
 Confirm that the MicroCloud deployment is in a healthy state after the update by running the following command:
-
-```bash
-sudo microcloud status
-```
-
-(howto-upgrade-microcloud-full-example)=
-### Example: Upgrade from MicroCloud 1 to 2
-
-Use the commands below to upgrade all components from MicroCloud 1 to MicroCloud 2.
-
-Omit the `--cohort="+"` flag if the MicroCeph snap is already `in-cohort`. If unsure, refer to {ref}`howto-update-sync`.
-
-First, upgrade MicroCeph on all cluster members, one by one:
-
-```bash
-sudo snap refresh microceph --channel=squid/stable --cohort="+"
-```
-
-Next, upgrade MicroOVN on all cluster members, one by one:
-
-```bash
-sudo snap refresh microovn --channel=24.03/stable --cohort="+"
-```
-
-Next, upgrade LXD on all cluster members, _in parallel_:
-
-```bash
-sudo snap refresh lxd --channel=5.21/stable --cohort="+"
-```
-
-Finally, upgrade MicroCloud on all cluster members, one by one:
-
-```bash
-sudo snap refresh microcloud --channel=2/stable
-```
-
-Confirm the cluster's health:
 
 ```bash
 sudo microcloud status
